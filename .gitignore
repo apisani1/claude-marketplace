@@ -1,8 +1,11 @@
-skills/vibe-coding-workspace/
-evals/results/
+plugins/vibe-coding/skills/vibe-coding-workspace/
+plugins/vibe-coding/evals/results/
 notes/
+.tmp_release_docs/
+.mypy_cache/
 
 **/.DS_Store
 __pycache__/
 *.pyc
+*.zip
 

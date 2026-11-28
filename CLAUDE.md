@@ -1,74 +1,54 @@
-# CLAUDE.md — vibe-coding
+# CLAUDE.md — claude-marketplace
 
 Repo-specific guidance for Claude Code working in this repository. This **overrides**
 global defaults where they conflict (notably: no `make pre-commit` here).
 
 ## What this repo is
 
-The **source repo for the `vibe-coding` Claude Code plugin** — a skill that manages the
-full lifecycle of building software with AI agents (spec → design → plan → build →
-verify → review, plus `ask` and `env`). It ships the skill, a `/vibe` command, and five
-read-only specialist sub-agents. See `README.md` for install/usage and `SKILL.md` for
-the orchestrator design.
+The **`apisani1` Claude Code plugin marketplace** (GitHub `apisani1/claude-marketplace`).
+Each plugin lives in its own folder under `plugins/` and has its own `CLAUDE.md` with
+plugin-specific rules — read it before editing that plugin.
 
-## No code / no build toolchain — pre-commit is NOT needed
+| Plugin | Folder | What it is |
+|---|---|---|
+| `vibe-coding` | `plugins/vibe-coding/` | Full-lifecycle AI-agent software building (skill, `/vibe` command, 5 sub-agents) |
+| `second-brain` | `plugins/second-brain/` | LLM-maintained Obsidian knowledge base (7 interoperating skills) |
 
-This is a **documentation-and-config repo**: Markdown instructions and JSON manifests,
-plus two small **standard-library-only** Python helper scripts
-(`skills/vibe-coding/scripts/{new_run_dir,probe_subagents}.py`). There is **no
-application code, no build system, no package, no dependencies, and no lint/format/test
-toolchain**.
+## Layout
 
-Therefore, when creating a commit here:
-- **Do not run `make pre-commit` / `make check`** — there is no Makefile and no
-  formatting or linting step. Skip it; it is not needed.
-- The global "run `make pre-commit` before commits" preference does **not** apply to
-  this repo.
-- Still keep commits atomic and use the emoji conventional-commit format
-  (e.g. `✨ feat: …`, `📝 docs: …`, `🔧 chore: …`).
+```
+.claude-plugin/marketplace.json   # marketplace manifest: name "apisani1", one entry per plugin
+plugins/<name>/
+  .claude-plugin/plugin.json      # plugin manifest (name, version, description, …)
+  skills/ agents/ commands/       # components, auto-discovered by Claude Code
+  README.md CHANGELOG.md CLAUDE.md
+README.md                         # marketplace overview + install commands
+notes/                            # private dev notes — gitignored
+```
+
+## Adding or changing a plugin
+
+- New plugin: create `plugins/<name>/.claude-plugin/plugin.json` and add an entry to
+  `.claude-plugin/marketplace.json` with `"source": "./plugins/<name>"`. Add a row to the
+  table above and to `README.md`.
+- Bump the plugin's `version` in its `plugin.json` for any user-visible change, and note
+  it in the plugin's `CHANGELOG.md` when it has one.
+- Validate: `python3 -m json.tool .claude-plugin/marketplace.json` and each
+  `plugins/*/.claude-plugin/plugin.json`; every `source` directory must contain
+  `.claude-plugin/plugin.json`.
+- The owner also uses these skills directly: `~/.claude/{skills,agents,commands}` hold
+  **symlinks into `plugins/`**. Renaming or moving a skill, agent or command breaks
+  those links — repoint them (`ln -sfn`) in the same change.
+
+## No build toolchain — pre-commit is NOT needed
+
+This is a **documentation-and-config repo**: Markdown instructions, JSON manifests and a
+few small standard-library-only scripts. There is no package, no dependencies, and no
+lint/format/test toolchain.
+
+- **Do not run `make pre-commit` / `make check`** — there is no Makefile.
+- Keep commits atomic and use the emoji conventional-commit format, scoped to the plugin
+  when it touches one (e.g. `✨ feat(second-brain): …`, `📝 docs(vibe-coding): …`).
 - **Only commit or push when explicitly asked.** `main` is the working branch.
-
-## Repository layout
-
-```
-.claude-plugin/        # plugin.json + marketplace.json (plugin packaging)
-skills/vibe-coding/     # the skill: SKILL.md, references/, scripts/, evals/
-agents/                # 5 vibe-* sub-agents (read-only tools, fenced-JSON contract)
-commands/vibe.md       # /vibe <mode> [target] [--ci] [--json] [--auto]
-README.md              # install + usage + acknowledgments
-vibe-coding.png        # workflow diagram used in the README
-skills/vibe-coding-workspace/   # eval/dev workspace — gitignored, not shipped
-```
-
-## Testing changes (no deps required)
-
-- **Python scripts:** run with **`python3`** (bare `python` may be 2.7 on macOS and will
-  fail). They take `--repo <path>`; no install step.
-- **Probe dispatch naming** (`probe_subagents.py`): emits a per-agent `invoke_name` —
-  bare for user/project installs, `vibe-coding:<agent>` under a plugin (detected via
-  `.claude-plugin/plugin.json` beside the skill-adjacent `agents/` dir). When changing
-  it, re-check: project scope → bare; skill-adjacent + manifest → namespaced;
-  malformed/absent manifest → bare; absent agent → `invoke_name: null`.
-- **JSON manifests:** `python3 -m json.tool .claude-plugin/plugin.json` (and
-  `marketplace.json`) to validate.
-- **Agents:** validate with plugin-dev's
-  `skills/agent-development/scripts/validate-agent.sh <agent>.md`.
-- **Consistency:** the skill dispatches sub-agents by the probe's `invoke_name` — never a
-  hardcoded name. Keep `SKILL.md`, `references/schemas.md`, and `references/modes.md`
-  aligned on that rule and on the findings.json category allow-list.
-
-## Editing conventions
-
-- Reference docs use progressive disclosure: keep `SKILL.md` lean and push detail into
-  `references/*.md`. Match the existing terse, imperative style.
-- Runtime artifacts the skill produces always live under the **target** repo's `vibe/`
-  (current docs at stable paths + `vibe/runs/<UTC-ts>-<mode>/` history), never under
-  `.claude/` (headless sessions can't write there), in this repo, or the user's home.
-
-## Sources
-
-Built on / inspired by Islem Maboud's Agentic Engineering Skills, Forrest Chang's LLM
-behavioral skill (Karpathy's Claude Code guidelines), and Arjan Egges's 7-step Software
-Design Guide. Full credits in `README.md`.
 
 See @./notes for additional development ideas

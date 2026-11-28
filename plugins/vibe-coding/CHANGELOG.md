@@ -1,3 +1,12 @@
+## [2.0.1] - 2026-11-28
+
+### Changed
+- The plugin now lives in the `apisani1` marketplace (`apisani1/claude-marketplace`,
+  under `plugins/vibe-coding/`). No behavior changes. If you installed from the old
+  `apisani1-vibe-coding` marketplace, remove it and re-add:
+  `/plugin marketplace add apisani1/claude-marketplace`, then
+  `/plugin install vibe-coding@apisani1`.
+
 ## [2.0.0] - 2026-10-20
 
 ### Breaking Changes

@@ -1,14 +1,22 @@
 {
-  "name": "apisani1-vibe-coding",
+  "name": "apisani1",
   "owner": {
     "name": "Antonio Pisani",
     "url": "https://github.com/apisani1"
   },
+  "metadata": {
+    "description": "Antonio Pisani's Claude Code plugins."
+  },
   "plugins": [
     {
       "name": "vibe-coding",
-      "source": "./",
+      "source": "./plugins/vibe-coding",
       "description": "Full-lifecycle AI-agent software building (spec → design → plan → build → verify → review)."
+    },
+    {
+      "name": "second-brain",
+      "source": "./plugins/second-brain",
+      "description": "LLM-maintained Obsidian knowledge base: ingest sources into an interlinked wiki, with optional current-state memory and local semantic search."
     }
   ]
 }

@@ -1,13 +1,13 @@
 {
   "name": "vibe-coding",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Full-lifecycle AI-agent software building: research, spec, design, plan, checkpointed build (incl. autopilot), verify, and review.",
   "author": {
     "name": "Antonio Pisani",
     "email": "antonio.pisani@gmail.com",
     "url": "https://github.com/apisani1"
   },
-  "repository": "https://github.com/apisani1/vibe-coding",
+  "repository": "https://github.com/apisani1/claude-marketplace",
   "license": "MIT",
   "keywords": [
     "vibe-coding",
