@@ -1,0 +1,21 @@
+{
+  "name": "second-brain",
+  "version": "1.0.0",
+  "description": "LLM-maintained Obsidian knowledge base (LLM Wiki pattern): onboard a vault, ingest sources into an interlinked wiki, query it, record user-reported updates, write artifacts, lint it, and search it locally with qmd. Optional current-state memory with review timestamps.",
+  "author": {
+    "name": "Antonio Pisani",
+    "email": "antonio.pisani@gmail.com",
+    "url": "https://github.com/apisani1"
+  },
+  "repository": "https://github.com/apisani1/claude-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "second-brain",
+    "knowledge-base",
+    "obsidian",
+    "wiki",
+    "llm-wiki",
+    "rag",
+    "qmd"
+  ]
+}
