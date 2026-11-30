@@ -41,3 +41,7 @@ Under a plugin install the skills are namespaced: `/second-brain:second-brain`, 
 ## License
 
 MIT — see [LICENSE](../../LICENSE).
+
+## Acknowledgements
+
+This plugin is based on [NicholasSpisak/second-brain](https://github.com/NicholasSpisak/second-brain).
