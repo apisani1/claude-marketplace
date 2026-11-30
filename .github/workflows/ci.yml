@@ -1,0 +1,61 @@
+name: CI
+
+# Checks for direct pushes to main and for pull requests. Nothing here runs plugin
+# code: scripts are only syntax-checked, and manifests are only read.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Manifests, script syntax and plugin validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Manifests parse and agree with each other
+        run: python3 .github/scripts/check_manifests.py
+
+      - name: Shell and Python syntax (bash -n, ast.parse; nothing is run)
+        run: python3 .github/scripts/check_syntax.py
+
+      - name: claude plugin validate
+        env:
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude plugin validate .
+
+  version-bump:
+    name: Version bump and CHANGELOG entry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Every changed plugin has a higher version and a CHANGELOG entry
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A new branch or a rewritten history has no usable "before": compare with the parent.
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=$(git rev-parse HEAD~1)
+          fi
+          python3 .github/scripts/check_versions.py "$BASE" HEAD

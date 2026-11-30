@@ -83,6 +83,17 @@ plugins/
 
 Each plugin keeps its own README, version and (where present) CHANGELOG. To add a plugin, create `plugins/<name>/.claude-plugin/plugin.json` and add an entry with `"source": "./plugins/<name>"` to `marketplace.json`. Then check it with `claude plugin validate .`.
 
+### CI and releases
+
+Every push to `main` and every pull request runs [CI](.github/workflows/ci.yml):
+
+- **Manifests:** `marketplace.json` and every `plugin.json` parse, every source has a manifest whose name matches, and every plugin is listed.
+- **Script syntax:** every tracked shell script (`bash -n`) and Python file (`ast.parse`) is syntax-checked. Nothing is run.
+- **`claude plugin validate .`**
+- **Version bumps:** a plugin whose files changed must have a higher `version` and, if it has a CHANGELOG, an entry for it. `CHANGELOG.md`, `CLAUDE.md`, `tests/` and `evals/` don't count as changes.
+
+When CI passes on `main`, [Release](.github/workflows/release.yml) creates a GitHub Release for each new plugin version, tagged `<plugin>-v<version>` (for example `impact-check-v0.1.5`), with that version's CHANGELOG section as its notes. Releases are for people reading the history: Claude Code installs and updates plugins from the git repository, not from releases.
+
 ## Upgrading from `apisani1/vibe-coding`
 
 This repo was previously `apisani1/vibe-coding`, a single-plugin marketplace named `apisani1-vibe-coding`. If you added that marketplace, remove it and add this one:

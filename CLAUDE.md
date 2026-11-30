@@ -25,6 +25,8 @@ plugins/<name>/
   hooks/hooks.json                # a mod's hooks module (impact-check)
   README.md CHANGELOG.md CLAUDE.md
 README.md                         # marketplace overview + install commands
+.github/workflows/                # ci.yml, release.yml, claude.yml (@claude on issues/PRs)
+.github/scripts/                  # the CI checks, standard-library Python
 notes/                            # private dev notes — gitignored
 ```
 
@@ -35,9 +37,20 @@ notes/                            # private dev notes — gitignored
   table above and to `README.md`.
 - Bump the plugin's `version` in its `plugin.json` for any user-visible change, and note
   it in the plugin's `CHANGELOG.md` when it has one.
-- Validate: `python3 -m json.tool .claude-plugin/marketplace.json` and each
-  `plugins/*/.claude-plugin/plugin.json`; every `source` directory must contain
-  `.claude-plugin/plugin.json`.
+- Validate before committing (CI runs the same checks on every push to `main`):
+  ```bash
+  python3 .github/scripts/check_manifests.py      # JSON, sources, names, x.y.z versions
+  python3 .github/scripts/check_syntax.py         # bash -n / ast.parse on every script; runs none
+  python3 .github/scripts/check_versions.py origin/main HEAD   # bump + CHANGELOG entry
+  claude plugin validate .
+  ```
+  `check_versions.py` exempts `CHANGELOG.md`, `CLAUDE.md`, `tests/` and `evals/` inside a
+  plugin; any other change (README and examples included) needs a higher version and,
+  when the plugin has a CHANGELOG, a `## [x.y.z] - date` (or `## x.y.z — date`) heading.
+- Releases are automatic: after CI passes on `main`, `release.yml` creates a GitHub
+  Release tagged `<plugin>-v<version>` for each plugin version with no tag yet, with that
+  version's CHANGELOG section as notes. Don't create these tags by hand. The old
+  `v1.0.0`/`v2.0.0` tags are vibe-coding's from before the marketplace.
 - The owner also uses these skills directly: `~/.claude/{skills,agents,commands}` hold
   **symlinks into `plugins/`**. Renaming or moving a skill, agent or command breaks
   those links — repoint them (`ln -sfn`) in the same change.

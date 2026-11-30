@@ -1,0 +1,49 @@
+name: Release
+
+# After CI passes on a push to main, create a GitHub Release for every plugin version
+# that has no tag yet. Tags are per plugin (<name>-v<version>, e.g. impact-check-v0.1.5);
+# the notes are that version's section of the plugin's CHANGELOG.md.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Only a successful CI run for a push to this repository's main, never a fork's
+    # branch that happens to be called main.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Create a release for each new plugin version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 .github/scripts/release_notes.py pending > "$RUNNER_TEMP/pending.txt"
+          if [ ! -s "$RUNNER_TEMP/pending.txt" ]; then
+            echo "Every plugin version already has a release."
+            exit 0
+          fi
+          while read -r name version tag; do
+            python3 .github/scripts/release_notes.py notes "$name" "$version" > "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" --target "$SHA" --title "$name $version" --notes-file "$RUNNER_TEMP/notes.md" < /dev/null
+            echo "Released $tag"
+          done < "$RUNNER_TEMP/pending.txt"
