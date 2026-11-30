@@ -21,7 +21,7 @@ Run `/plugin marketplace update apisani1` later to pick up new versions.
 |---|---|---|---|
 | [vibe-coding](plugins/vibe-coding/) | 2.0.1 | 1 skill, `/vibe` command, 5 sub-agents | Full-lifecycle AI-agent software building |
 | [second-brain](plugins/second-brain/) | 1.0.1 | 7 skills | LLM-maintained Obsidian knowledge base |
-| [impact-check](plugins/impact-check/) | 0.1.4 | 1 hooks module (mod), `/impact-check` command | Previews risky shell commands before they run; blocks secret-file reads |
+| [impact-check](plugins/impact-check/) | 0.1.5 | 1 hooks module (mod), `/impact-check` command | Previews risky shell commands before they run; blocks secret-file reads |
 
 ### vibe-coding
 

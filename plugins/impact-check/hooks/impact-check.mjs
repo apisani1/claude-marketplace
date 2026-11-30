@@ -783,8 +783,8 @@ export function coverageBlocker(command) {
       return "a $ expansion";
     } else if (c === "{" && braceExpands(command, i)) {
       return "a {…} brace expansion";
-    } else if (c === "~" && (i === 0 || /[\s=:]/.test(command[i - 1])) && /[A-Za-z_]/.test(command[i + 1] ?? "")) {
-      return "a ~user path";
+    } else if (c === "~" && (i === 0 || /[\s=:]/.test(command[i - 1])) && !/^(\/|[\s;&|<>()]|$)/.test(command[i + 1] ?? "")) {
+      return "a ~ expansion other than ~/ (~user, ~+, ~-, ~1)"; // the dry run only expands ~ and ~/
     } else if (c === "&") {
       const prev = command[i - 1];
       const nxt = command[i + 1];
@@ -801,24 +801,42 @@ export function coverageBlocker(command) {
   return quote === null ? null : "an unclosed quote";
 }
 
-/** Whether the { at `start` opens a brace expansion: a , or .. before its unquoted closing }. */
+/**
+ * Whether the { at `start` could open a brace expansion, failing closed: its word
+ * (quoted spans included, up to unquoted whitespace) has a matching } with a , or
+ * .. anywhere between, quoted or not. `{}` alone, as in find -exec, is fine.
+ */
 function braceExpands(command, start) {
   let depth = 0;
+  let separator = false;
+  let quote = null;
   for (let i = start; i < command.length; i += 1) {
     const c = command[i];
+    if (quote !== null) {
+      if (c === "\\" && quote === '"') {
+        i += 1;
+      } else if (c === quote) {
+        quote = null;
+      } else if (c === "," || (c === "." && command[i + 1] === ".")) {
+        separator = true;
+      }
+      continue;
+    }
     if (c === "\\") {
       i += 1;
-    } else if (c === "'" || c === '"' || /\s/.test(c)) {
-      return false; // the shell only expands a brace within one unquoted word
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (/[\s;&|<>()]/.test(c)) {
+      return false; // the word ended with no closing }
     } else if (c === "{") {
       depth += 1;
     } else if (c === "}") {
       depth -= 1;
       if (depth === 0) {
-        return false;
+        return separator;
       }
-    } else if (depth === 1 && (c === "," || (c === "." && command[i + 1] === "."))) {
-      return true;
+    } else if (c === "," || (c === "." && command[i + 1] === ".")) {
+      separator = true;
     }
   }
   return false;

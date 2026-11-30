@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 — 2026-11-29
+
+### Security
+- Brace expansion is detected with quoted parts inside (`{a,"b"}` expands too), and
+  every `~` form the dry run doesn't expand (`~+`, `~-`, `~1`, `~user`) keeps the
+  normal prompt, not only `~user`.
+
 ## 0.1.4 — 2026-11-29
 
 ### Security

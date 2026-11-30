@@ -264,3 +264,12 @@ test("Proceed's approval is withheld when the shell would expand what the dry ru
     assert.equal(coverageBlocker(ok), null, ok);
   }
 });
+
+test("quoted parts inside braces and other ~ forms still keep the prompt", () => {
+  for (const bad of ['rm -rf build {a,"b"}', 'rm -rf {"a",b}', "rm -rf x{a','b}", "rm -rf ~+/x", "rm -rf ~-", "rm -rf ~1/x"]) {
+    assert.notEqual(coverageBlocker(bad), null, bad);
+  }
+  for (const ok of ["rm -rf ~", "cd ~ && rm -rf out", "rm -rf {a,b", "find . -exec ls {} +"]) {
+    assert.equal(coverageBlocker(ok), null, ok);
+  }
+});
