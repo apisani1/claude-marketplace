@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.3 — 2026-11-29
+
+### Security
+- Filter overrides go through `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` instead of
+  `-c`, and the config is read with `-z`: a filter named `x=y` (which `-c` splits on)
+  or with spaces is defused too. Reproduced with a real repository.
+- `git status` and `git diff` run with `--ignore-submodules=all`, so a submodule's
+  own config isn't reached.
+- The Grep secret-file lookup no longer skips `node_modules`, and refuses the
+  caller's filter when `find` fails or finds more than 500 secret-named files.
+
 ## 0.1.2 — 2026-11-29
 
 ### Security

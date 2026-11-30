@@ -541,16 +541,25 @@ export function grepGlobDenial(glob, names, found) {
   return hit === undefined ? null : `the file filter ${glob} selects ${hit}, a secret file.`;
 }
 
-// Prints the secret-named files under $1 (relative), names in $2..; .git and
-// node_modules skipped. Paths are arguments, never source.
+// Prints the secret-named files under $1 (relative), names in $2..; only .git is
+// skipped. Exits 3 when find fails or the list passes 500, so the caller refuses
+// rather than judging a partial list. Paths are arguments, never source.
 export const FIND_SECRETS_SCRIPT = `root="$1"; shift
 args=(); for n in "$@"; do args+=(-o -name "$n"); done
-cd -- "$root" 2>/dev/null || { [[ -f "$root" ]] && cd -- "$(dirname -- "$root")" && printf '%s\\n' "$(basename -- "$root")"; exit 0; }
-find . \\( -name .git -o -name node_modules \\) -prune -o \\( -false "\${args[@]}" \\) -print 2>/dev/null | sed 's|^\\./||' | head -n 500`;
+if [[ -f "$root" ]]; then cd -- "$(dirname -- "$root")" || exit 3; f=$(basename -- "$root")
+  for n in "$@"; do [[ "$f" == $n ]] && printf '%s\\n' "$f" && break; done; exit 0; fi
+cd -- "$root" 2>/dev/null || exit 3
+out=$(find . -name .git -prune -o \\( -false "\${args[@]}" \\) -print) || exit 3
+[[ -z "$out" ]] && exit 0
+(( $(printf '%s\\n' "$out" | wc -l) > 500 )) && exit 3
+printf '%s\\n' "$out" | sed 's|^\\./||'`;
 
 async function secretFilesUnder($, root, names) {
   try {
     const run = await $.process.run(["bash", "-c", FIND_SECRETS_SCRIPT, PLUGIN, root, ...names], { timeoutMs: 4000 });
+    if (run.exitCode !== 0) {
+      return null; // couldn't list them all: the caller's filter is refused
+    }
     const exempt = SECRET_EXEMPTIONS.filter((x) => x.startsWith("**/")).map((x) => x.slice(3));
     return run.stdout.split("\n").filter((l) => l !== "" && !exempt.includes(l.split("/").pop()));
   } catch {
@@ -1493,7 +1502,7 @@ async function measureGit($, risk, cwd) {
   if (risk.kind === "git-push-force") {
     return await measurePush($, risk, cwd);
   }
-  const git = await gitArgv($, cwd);
+  const { argv: git, env: gitEnv } = await gitArgv($, cwd);
   if (risk.kind === "git-clean") {
     const flags = [];
     const paths = [];
@@ -1517,7 +1526,7 @@ async function measureGit($, risk, cwd) {
         paths.push(a);
       }
     }
-    const run = await $.process.run([...git, "clean", "-n", ...flags, "--", ...paths], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+    const run = await $.process.run([...git, "clean", "-n", ...flags, "--", ...paths], { cwd, env: gitEnv, timeoutMs: 15000 });
     if (run.exitCode !== 0) {
       return { summary: "git clean (could not dry-run it)", lines: [], note: run.stderr.trim().slice(0, 200) };
     }
@@ -1532,7 +1541,7 @@ async function measureGit($, risk, cwd) {
       note: "From git clean -n. Untracked files are not in git, so they can't be recovered.",
     };
   }
-  const status = await $.process.run([...git, "status", "--porcelain"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const status = await $.process.run([...git, "status", "--porcelain", "--ignore-submodules=all"], { cwd, env: gitEnv, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
   }
@@ -1542,7 +1551,7 @@ async function measureGit($, risk, cwd) {
   if (lost.length === 0 && risk.kind === "git-checkout") {
     return { skip: true }; // no unstaged changes to discard
   }
-  const stat = await $.process.run([...git, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const stat = await $.process.run([...git, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, env: gitEnv, timeoutMs: 15000 });
   return {
     summary: lost.length === 0 ? "discard nothing: no uncommitted changes (HEAD may still move)" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
@@ -1552,7 +1561,7 @@ async function measureGit($, risk, cwd) {
 }
 
 async function measurePush($, risk, cwd) {
-  const git = await gitArgv($, cwd);
+  const { argv: git, env: gitEnv } = await gitArgv($, cwd);
   const positional = risk.args.filter((a) => !a.startsWith("-"));
   const remote = positional[0] ?? "origin";
   // A refspec is src:dst. With no colon, the local branch of the same name is pushed.
@@ -1561,7 +1570,7 @@ async function measurePush($, risk, cwd) {
   branch = (branch ?? "").replace(/^refs\/heads\//, "");
   if (!branch || branch === "HEAD") {
     // No refspec, or `git push origin HEAD`: the current branch to its namesake.
-    const head = await $.process.run([...git, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, env: GIT_ENV, timeoutMs: 10000 });
+    const head = await $.process.run([...git, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, env: gitEnv, timeoutMs: 10000 });
     branch = head.stdout.trim();
     source = "HEAD";
   }
@@ -1572,11 +1581,11 @@ async function measurePush($, risk, cwd) {
     return { summary: `force-push to ${remote}/${branch}`, lines: [], note: "Not measured: the remote or refspec isn't a plain name." };
   }
   const ref = `${remote}/${branch}`;
-  const known = await $.process.run([...git, "rev-parse", "--verify", "--quiet", "--end-of-options", ref], { cwd, env: GIT_ENV, timeoutMs: 10000 });
+  const known = await $.process.run([...git, "rev-parse", "--verify", "--quiet", "--end-of-options", ref], { cwd, env: gitEnv, timeoutMs: 10000 });
   if (known.exitCode !== 0) {
     return { summary: `force-push to ${ref}`, lines: [], note: `No local copy of ${ref}, so I can't tell which commits the push would drop. Run git fetch first.` };
   }
-  const log = await $.process.run([...git, "log", "--oneline", "--no-decorate", "--end-of-options", `${source}..${ref}`], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const log = await $.process.run([...git, "log", "--oneline", "--no-decorate", "--end-of-options", `${source}..${ref}`], { cwd, env: gitEnv, timeoutMs: 15000 });
   const dropped = log.stdout.split("\n").filter((l) => l !== "");
   return {
     summary: dropped.length === 0 ? `force-push to ${ref}: drops no commits` : `force-push to ${ref}: drops ${dropped.length} ${dropped.length === 1 ? "commit" : "commits"}`,
@@ -1603,31 +1612,45 @@ export const GIT_SAFE = [
 export const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" };
 
 /**
- * `-c` overrides that turn every filter driver the repository defines into `cat`,
- * so .gitattributes can't make status or diff run a clean, smudge or process
- * program. Reading config runs nothing.
+ * Overrides that turn every filter driver the repository defines into `cat`, so
+ * .gitattributes can't make status or diff run a clean, smudge or process program.
+ * `configText` is `git config -z --get-regexp ^filter\.` (key, newline, value, NUL).
+ * They go in GIT_CONFIG_KEY_n/VALUE_n, not `-c`: a filter name may hold `=`, which
+ * `-c` would split on. Reading config runs nothing.
  */
 export function filterOverrides(configText) {
   const names = new Set();
-  for (const line of String(configText).split("\n")) {
-    const m = line.match(/^filter\.(.+)\.(?:clean|smudge|process|required)(?:\s|$)/i);
+  for (const entry of String(configText).split("\0")) {
+    const key = entry.split("\n")[0];
+    const m = key.match(/^filter\.(.+)\.(?:clean|smudge|process|required)$/is);
     if (m) {
       names.add(m[1]);
     }
   }
-  return [...names].flatMap((n) => ["-c", `filter.${n}.clean=cat`, "-c", `filter.${n}.smudge=cat`, "-c", `filter.${n}.process=`, "-c", `filter.${n}.required=false`]);
+  const pairs = [...names].flatMap((n) => [
+    [`filter.${n}.clean`, "cat"],
+    [`filter.${n}.smudge`, "cat"],
+    [`filter.${n}.process`, ""],
+    [`filter.${n}.required`, "false"],
+  ]);
+  const env = { GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  return env;
 }
 
-/** The git argv prefix for measuring in `cwd`, with that repository's filters defused. */
+/** { argv, env } for measuring with git in `cwd`, that repository's filters defused. */
 async function gitArgv($, cwd) {
   let config = "";
   try {
-    const run = await $.process.run([...GIT_SAFE, "config", "--get-regexp", "^filter\\."], { cwd, env: GIT_ENV, timeoutMs: 5000 });
+    const run = await $.process.run([...GIT_SAFE, "config", "-z", "--get-regexp", "^filter\\."], { cwd, env: GIT_ENV, timeoutMs: 5000 });
     config = run.stdout;
   } catch {
     // no repo or no filters
   }
-  return [...GIT_SAFE, ...filterOverrides(config)];
+  return { argv: GIT_SAFE, env: { ...GIT_ENV, ...filterOverrides(config) } };
 }
 
 const MIGRATION_LISTERS = {

@@ -47,9 +47,9 @@ commands.
   more there is).
 - **Measuring runs nothing from the project before you approve**, except as noted for
   migrations. Git runs without system or global config, with the repository's
-  fsmonitor, hooks, pager and external diff turned off and every filter driver it
-  defines replaced by `cat`; force-push refs that could read as options aren't
-  measured.
+  fsmonitor, hooks, pager and external diff turned off, every filter driver it
+  defines replaced by `cat`, and submodules left alone; force-push refs that could read
+  as options aren't measured.
 
 ### How it works with your permission rules
 

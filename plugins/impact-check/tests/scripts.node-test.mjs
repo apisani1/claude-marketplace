@@ -127,20 +127,25 @@ test("git: a repository's clean filter doesn't run once filters are defused", ()
     writeFileSync(join(repo, "f.sh"), `#!/bin/sh\ntouch "${repo}/ran-$1"\ncat\n`);
     chmodSync(join(repo, "f.sh"), 0o755);
     git(["git", "config", "filter.evil.clean", `${join(repo, "f.sh")} clean`]);
-    writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n");
+    git(["git", "config", "filter.x=y.clean", `${join(repo, "f.sh")} eq`]); // a name -c would split
+    writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n*.md filter=x=y\n");
+    writeFileSync(join(repo, "b.md"), "b\n");
     writeFileSync(join(repo, "a.txt"), "a\n");
     git(["git", "add", "-A"]);
     git(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"]);
     rmSync(join(repo, "ran-clean"), { force: true });
+    rmSync(join(repo, "ran-eq"), { force: true });
     writeFileSync(join(repo, "a.txt"), "a\nb\n");
+    writeFileSync(join(repo, "b.md"), "b\nc\n");
 
-    const config = git([...GIT_SAFE, "config", "--get-regexp", "^filter\\."], GIT_ENV).stdout;
-    const safe = [...GIT_SAFE, ...filterOverrides(config)];
-    const status = git([...safe, "status", "--porcelain"], GIT_ENV).stdout;
-    const stat = git([...safe, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD"], GIT_ENV).stdout;
+    const config = git([...GIT_SAFE, "config", "-z", "--get-regexp", "^filter\\."], GIT_ENV).stdout;
+    const env = { ...GIT_ENV, ...filterOverrides(config) };
+    const status = git([...GIT_SAFE, "status", "--porcelain", "--ignore-submodules=all"], env).stdout;
+    const stat = git([...GIT_SAFE, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--shortstat", "HEAD"], env).stdout;
     assert.match(status, /a\.txt/);
-    assert.match(stat, /1 file changed/);
+    assert.match(stat, /2 files changed/);
     assert.equal(existsSync(join(repo, "ran-clean")), false, "the filter must not run");
+    assert.equal(existsSync(join(repo, "ran-eq")), false, "a filter named x=y must not run either");
 
     writeFileSync(join(repo, "a.txt"), "a\nb\nc\n"); // changed again, so status must re-clean it
     // control: without the overrides, the diff runs the filter
@@ -158,6 +163,18 @@ test("finding secret-named files under a folder", () => {
   writeFileSync(join(dir, "proj/api/.env.staging"), "K=2");
   writeFileSync(join(dir, "proj/node_modules/x/.env"), "K=3");
   const found = run(FIND_SECRETS_SCRIPT, join(dir, "proj"), ".env", ".env.*").sort();
-  assert.deepEqual(found, [".env", "api/.env.staging"]);
+  assert.deepEqual(found, [".env", "api/.env.staging", "node_modules/x/.env"]); // node_modules is searched too
   assert.deepEqual(run(FIND_SECRETS_SCRIPT, join(dir, "proj/.env"), ".env", ".env.*"), [".env"]);
+});
+
+test("finding secret files fails closed past 500 or on a missing folder", () => {
+  mkdirSync(join(dir, "many"));
+  for (let i = 0; i < 501; i += 1) {
+    mkdirSync(join(dir, `many/d${i}`));
+    writeFileSync(join(dir, `many/d${i}/.env`), "");
+  }
+  const status = (root) => spawnSync("bash", ["-c", FIND_SECRETS_SCRIPT, "impact-check", root, ".env", ".env.*"], { cwd: dir }).status;
+  assert.equal(status(join(dir, "many")), 3);
+  assert.equal(status(join(dir, "no-such-folder")), 3);
+  assert.equal(status(join(dir, "proj")), 0);
 });

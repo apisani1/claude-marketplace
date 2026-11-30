@@ -235,13 +235,16 @@ test("Grep filter: judged against the secret files actually there", () => {
   assert.match(grepGlobDenial("*.py", names, null), /couldn't be checked/);
 });
 
-test("git filters in a repository's config become cat", () => {
-  const out = filterOverrides("filter.lfs.clean git-lfs clean -- %f\nfilter.lfs.process git-lfs filter-process\nfilter.a.b.smudge x\ncore.bare false\n");
-  assert.deepEqual(out.filter((x) => x !== "-c"), [
+test("git filters in a repository's config become cat, by env, = and spaces included", () => {
+  const env = filterOverrides("filter.lfs.clean\ngit-lfs clean -- %f\0filter.lfs.process\ngit-lfs filter-process\0filter.x=y.clean\n/tmp/f.sh\0filter.a b.smudge\nx\0core.bare\nfalse\0");
+  assert.equal(env.GIT_CONFIG_COUNT, "12");
+  const pairs = Array.from({ length: 12 }, (_, i) => `${env[`GIT_CONFIG_KEY_${i}`]}=${env[`GIT_CONFIG_VALUE_${i}`]}`);
+  assert.deepEqual(pairs, [
     "filter.lfs.clean=cat", "filter.lfs.smudge=cat", "filter.lfs.process=", "filter.lfs.required=false",
-    "filter.a.b.clean=cat", "filter.a.b.smudge=cat", "filter.a.b.process=", "filter.a.b.required=false",
+    "filter.x=y.clean=cat", "filter.x=y.smudge=cat", "filter.x=y.process=", "filter.x=y.required=false",
+    "filter.a b.clean=cat", "filter.a b.smudge=cat", "filter.a b.process=", "filter.a b.required=false",
   ]);
-  assert.deepEqual(filterOverrides(""), []);
+  assert.deepEqual(filterOverrides(""), { GIT_CONFIG_COUNT: "0" });
 });
 
 test("Proceed's approval is withheld where the splitter could misread the line", () => {
