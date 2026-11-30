@@ -255,3 +255,12 @@ test("Proceed's approval is withheld where the splitter could misread the line",
     assert.notEqual(coverageBlocker(bad), null, bad);
   }
 });
+
+test("Proceed's approval is withheld when the shell would expand what the dry run didn't", () => {
+  for (const bad of ["rm -rf build $TARGET", 'rm -rf "$X"', "rm -rf ${DIR}/out", "rm -rf build {a,b}", "rm -rf x{1..3}", "rm -rf ~bob/x", "rm -rf $'a'"]) {
+    assert.notEqual(coverageBlocker(bad), null, bad);
+  }
+  for (const ok of ["rm -rf ~/build", "sed -i 's/a$/b/' f", 'rm -rf "{a,b}"', "find . -name x -exec ls {} +", "rm -rf 'x$y'"]) {
+    assert.equal(coverageBlocker(ok), null, ok);
+  }
+});

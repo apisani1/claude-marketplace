@@ -244,3 +244,9 @@ test('a background & keeps the prompt', async ($, on) => {
   expect(hint).toMatch(/need their own approval/)
   expect(ran).toEqual([])
 })
+
+test('a $VARIABLE keeps the prompt: the dry run measured only the literal paths', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'rm -rf build $TARGET')
+  expect(hint).toMatch(/need their own approval/)
+  expect(ran).toEqual([])
+})

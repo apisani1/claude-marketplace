@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4 — 2026-11-29
+
+### Security
+- Proceed no longer stands in for the permission prompt when the command uses a
+  `$` expansion (outside single quotes), a `{a,b}` or `{1..3}` brace expansion, or a
+  `~user` path. The dry run measures those literally, so `rm -rf build $TARGET` could
+  delete more than the pane showed on one click. The normal prompt now follows.
+
 ## 0.1.3 — 2026-11-29
 
 ### Security

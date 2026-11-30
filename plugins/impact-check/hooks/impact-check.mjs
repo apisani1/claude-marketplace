@@ -746,8 +746,9 @@ async function otherPartsAllowed($, command, shown) {
 /**
  * Why Proceed can't stand in for the permission prompt on this command, or null.
  * The splitter here is simple, so anything it could read differently from the
- * shell fails closed: substitutions, here-documents, a lone &, and separators or
- * newlines inside quotes or after a backslash.
+ * shell fails closed: substitutions, here-documents, a lone &, separators or
+ * newlines inside quotes or after a backslash, and anything the shell expands
+ * that the dry run didn't ($VARIABLES, {a,b} or {1..3} braces, ~user).
  */
 export function coverageBlocker(command) {
   if (/\$\(|`|<\(|>\(/.test(command)) {
@@ -769,6 +770,8 @@ export function coverageBlocker(command) {
         quote = null;
       } else if (";&|\n".includes(c)) {
         return "a separator inside quotes";
+      } else if (c === "$" && quote === '"') {
+        return "a $ expansion"; // double quotes still expand it
       }
       continue;
     }
@@ -776,6 +779,12 @@ export function coverageBlocker(command) {
       i += 1;
     } else if (c === '"' || c === "'") {
       quote = c;
+    } else if (c === "$") {
+      return "a $ expansion";
+    } else if (c === "{" && braceExpands(command, i)) {
+      return "a {…} brace expansion";
+    } else if (c === "~" && (i === 0 || /[\s=:]/.test(command[i - 1])) && /[A-Za-z_]/.test(command[i + 1] ?? "")) {
+      return "a ~user path";
     } else if (c === "&") {
       const prev = command[i - 1];
       const nxt = command[i + 1];
@@ -790,6 +799,29 @@ export function coverageBlocker(command) {
     }
   }
   return quote === null ? null : "an unclosed quote";
+}
+
+/** Whether the { at `start` opens a brace expansion: a , or .. before its unquoted closing }. */
+function braceExpands(command, start) {
+  let depth = 0;
+  for (let i = start; i < command.length; i += 1) {
+    const c = command[i];
+    if (c === "\\") {
+      i += 1;
+    } else if (c === "'" || c === '"' || /\s/.test(c)) {
+      return false; // the shell only expands a brace within one unquoted word
+    } else if (c === "{") {
+      depth += 1;
+    } else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return false;
+      }
+    } else if (depth === 1 && (c === "," || (c === "." && command[i + 1] === "."))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Every risky segment of a shell command, in order (empty when none). */

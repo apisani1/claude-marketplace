@@ -59,7 +59,7 @@ the pane:
 
 | Verdict | What happens |
 |---|---|
-| **ask** | The pane opens. **Proceed is the approval**, and the normal prompt is skipped, when every part of the command the pane doesn't show is allowed by your rules on its own, and the line has nothing the simple splitter could misread: no `$( )`, backticks, `<( )`/`>( )`, here-document, background `&`, `\|&`, separator inside quotes or after a backslash. Otherwise the pane says so and the normal prompt follows Proceed. |
+| **ask** | The pane opens. **Proceed is the approval**, and the normal prompt is skipped, when every part of the command the pane doesn't show is allowed by your rules on its own, and the line has nothing the simple splitter could misread: no `$( )`, backticks, `<( )`/`>( )`, here-document, background `&`, `\|&`, separator inside quotes or after a backslash, and nothing the shell would expand that the dry run measured literally (`$VARIABLES`, `{a,b}` braces, `~user`). Otherwise the pane says so and the normal prompt follows Proceed. |
 | **allow** | Still held when it's a covered kind, e.g. `git checkout .` or `uv run … migrate`. |
 | **deny** | Refused by Claude Code; no pane. |
 | ask, but not a covered kind (`curl`, `brew`, …) | The normal permission prompt. |
