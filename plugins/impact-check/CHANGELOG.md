@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.1 — 2026-11-29
+
+### Security
+- `sed -i` dry runs use an allowlist parser: only `s///` with safe flags, `y///`, `d`
+  and `p` run before approval. The previous blocklist missed writes like
+  `s/a/b/w/abs/path` on BSD sed.
+- Migration status tools (`manage.py`, `bin/rails`, `prisma`) only run when the
+  rules already allow the migrate command; otherwise "not measured".
+- Every git call runs with `core.fsmonitor`, `core.hooksPath`, `core.pager` and
+  `diff.external` defused, `--no-optional-locks`, `GIT_CONFIG_NOSYSTEM=1`, and
+  `--no-ext-diff --no-textconv` for `git diff`.
+- Force-push measurement refuses refs that could read as options and puts
+  `--end-of-options` before revisions.
+- The pane shows the whole command, wrapped. Proceed only replaces the permission
+  prompt when every part the pane doesn't show is allowed on its own and no shown
+  part has a command substitution.
+- Grep is refused above secret folders or with a filter that selects secret names,
+  and otherwise excludes them.
+
+### Changed
+- A bare `migrate` counts only as the subcommand (`make migrate`, `npm run migrate`).
+
 ## 0.1.0 — 2026-11-29
 
 First release. Derived from Anthropic's Blast Radius 0.1.0 playground mod.

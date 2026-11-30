@@ -141,7 +141,7 @@ export function register(on) {
       }
       await $.process.run(["sleep", POLL_SECONDS], { timeoutMs: 5000 });
     }
-    const mine = { command, risks, report: null, decision: null, where: "pane", verdict };
+    const mine = { command, risks, report: null, decision: null, where: "pane", verdict, covers: false };
     held = mine;
 
     let opened = { isPlaced: false };
@@ -151,10 +151,12 @@ export function register(on) {
       const sessionCwd = await $.session.cwd();
       const sections = [];
       for (const risk of risks.slice(0, 4)) {
+        risk.verdict = verdict;
         const cwd = risk.dir ? await resolveDir($, sessionCwd, risk.dir) : sessionCwd;
         const section = cwd === null
           ? { label: risk.label, summary: `${risk.label} in ${risk.dir}`, lines: [], note: `Couldn't find the folder ${risk.dir}, so I couldn't measure what this would change.` }
           : { label: risk.label, ...(await measure($, risk, cwd)) };
+        section.segment = risk.segment;
         if (!section.skip) {
           sections.push(section);
         }
@@ -164,7 +166,13 @@ export function register(on) {
       } else {
         mine.report = { sections };
         summary = sections.map((s) => s.summary).join("; ");
-        opened = await $.ui.open({ id: PANE_ID, title: "Impact check", focus: true, rows: paneRows(mine.report) });
+        // Proceed stands in for the permission prompt only when the pane shows
+        // everything the prompt would be about: every part it doesn't show must be
+        // allowed on its own, and no shown part may hide a command substitution.
+        mine.covers = verdict !== "allow"
+          && sections.every((s) => !/\$\(|`/.test(s.segment ?? ""))
+          && (await otherPartsAllowed($, command, new Set(sections.map((s) => s.segment))));
+        opened = await $.ui.open({ id: PANE_ID, title: "Impact check", focus: true, rows: paneRows(mine.report, command) });
         if (!opened.isPlaced) {
           mine.where = "band";
         }
@@ -206,7 +214,7 @@ export function register(on) {
       return next(e); // the normal rules decide, as for any other command
     }
     if (decision === "proceed") {
-      const id = e.tool_use_id;
+      const id = mine.covers ? e.tool_use_id : undefined;
       if (id) {
         approved.add(id); // tool.check below turns the rules' ask into an allow
       }
@@ -244,7 +252,7 @@ export function register(on) {
   // Secret files: refuse Claude's own file tools on them.
   on("tool.call", { tool: "Read" }, ($, e, next) => guardSecret($, e, next, e.file_path))
     .catch(($, e, next) => (next.called ? next(e) : { deny: `${PLUGIN}: its secret-file check failed, so the read was not run.` }));
-  on("tool.call", { tool: "Grep" }, ($, e, next) => guardSecret($, e, next, e.path))
+  on("tool.call", { tool: "Grep" }, ($, e, next) => guardGrep($, e, next))
     .catch(($, e, next) => (next.called ? next(e) : { deny: `${PLUGIN}: its secret-file check failed, so the search was not run.` }));
   on("tool.call", { tool: "Glob" }, ($, e, next) => guardSecret($, e, next, e.path))
     .catch(($, e, next) => (next.called ? next(e) : { deny: `${PLUGIN}: its secret-file check failed, so the search was not run.` }));
@@ -448,6 +456,80 @@ async function realPath($, path) {
   }
 }
 
+/**
+ * Grep reads file contents, so a search root that holds secrets is a read of them:
+ * the root itself is checked, a root above a secret folder (~, say) is refused, a
+ * glob that selects secret names is refused, and otherwise the secret names are
+ * excluded with a negated glob.
+ */
+async function guardGrep($, e, next) {
+  if (secretsOff) {
+    return next(e);
+  }
+  const home = (await $.env.get("HOME")) ?? "";
+  const cwd = await $.session.cwd();
+  const root = e.path === undefined || e.path === null || e.path === "" ? cwd : String(e.path);
+  const decision = grepDecision({ root, glob: e.glob, home, cwd, patterns: secretPaths(), exempt: SECRET_EXEMPTIONS });
+  if (decision.deny) {
+    return { deny: `${PLUGIN} blocked this search: ${decision.deny} Search a narrower folder, or ask the user to run /impact-check secrets off for this session.` };
+  }
+  return guardSecret($, decision.glob === undefined ? e : { ...e, glob: decision.glob }, next, e.path);
+}
+
+/** { deny } or { glob } (the glob to search with) for a Grep call. Pure, for tests. */
+export function grepDecision({ root, glob, home, cwd, patterns, exempt }) {
+  const abs = absolutePath(root, home, cwd);
+  for (const pattern of patterns) {
+    if (pattern.startsWith("**/")) {
+      continue;
+    }
+    const secret = absolutePath(pattern, home, cwd).replace(/\/+$/, "");
+    if (/[*?[]/.test(secret)) {
+      continue; // a glob outside **/ can't be placed under a root reliably
+    }
+    if (abs === "/" ? secret !== "/" : secret.startsWith(`${abs}/`)) {
+      return { deny: `${root} contains ${pattern}, a secret-file path.` };
+    }
+  }
+  const names = patterns.filter((p) => p.startsWith("**/")).map((p) => p.slice(3));
+  if (glob !== undefined && glob !== null && glob !== "") {
+    const g = String(glob).replace(/^\*\*\//, "");
+    if (!g.startsWith("!")) {
+      // Does the glob pick out a secret name? Try it on a few names that fit each pattern.
+      const samples = names.flatMap((n) => [n.replace(/\*/g, ""), n.replace(/\*/g, "local"), n.replace(/\*/g, "production")]);
+      const rx = new RegExp(`^${globBraces(g)}$`);
+      const hit = samples.find((n) => rx.test(n) && !exempt.some((x) => x.startsWith("**/") && x.slice(3) === n));
+      if (hit !== undefined) {
+        return { deny: `the file filter ${glob} selects ${hit}, a secret-file name.` };
+      }
+    }
+    return {}; // a positive glob already narrows the search to other names
+  }
+  return names.length === 0 ? {} : { glob: `!{${names.join(",")}}` };
+}
+
+// A glob with {a,b} alternatives as a regex over one file name.
+function globBraces(glob) {
+  let rx = "";
+  for (let i = 0; i < glob.length; i += 1) {
+    const c = glob[i];
+    if (c === "{") {
+      rx += "(?:";
+    } else if (c === "}") {
+      rx += ")";
+    } else if (c === ",") {
+      rx += "|";
+    } else if (c === "*") {
+      rx += "[^/]*";
+    } else if (c === "?") {
+      rx += "[^/]";
+    } else {
+      rx += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+    }
+  }
+  return rx;
+}
+
 /** The pattern a path matches, or null. Exemptions win. */
 export function secretMatch(path, { home, cwd, patterns, exempt }) {
   const abs = absolutePath(path, home, cwd);
@@ -571,13 +653,44 @@ export function stripHeredocs(command) {
   return out.join("\n");
 }
 
+const SEGMENT_SPLIT = /&&|\|\||;|\||\n/;
+
+/** A segment as compared between classify and commandSegments: trimmed, outer parentheses off. */
+function normalizeSegment(raw) {
+  return raw.trim().replace(/^[({]+\s*/, "").replace(/\s*[)}]+$/, "").trim();
+}
+
+/** The segments of a command line, here-document bodies dropped, empty ones left out. */
+export function commandSegments(command) {
+  return stripHeredocs(command).split(SEGMENT_SPLIT).map(normalizeSegment).filter((seg) => seg !== "");
+}
+
+/** Whether every segment the pane doesn't show is allowed by the rules on its own. */
+async function otherPartsAllowed($, command, shown) {
+  for (const segment of commandSegments(command)) {
+    if (shown.has(segment) || /^(cd|pushd|popd)(\s|$)/.test(segment)) {
+      continue;
+    }
+    let decision = "ask";
+    try {
+      decision = (await $.tool.check({ tool: "Bash", input: { command: segment } }))?.decision ?? "ask";
+    } catch {
+      // unknown: the normal prompt shows
+    }
+    if (decision !== "allow") {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Every risky segment of a shell command, in order (empty when none). */
 export function classify(command) {
   let dir = null; // where a `cd` earlier on the line moved to; null means the session folder
   const scopes = []; // dir to restore when a ( subshell ) closes
   const pushed = []; // pushd stack, for popd
   const risks = [];
-  for (const raw of stripHeredocs(command).split(/&&|\|\||;|\||\n/)) {
+  for (const raw of stripHeredocs(command).split(SEGMENT_SPLIT)) {
     const opens = (raw.match(/^\s*\(+/)?.[0].trim().length) ?? 0;
     // Trailing redirects and & don't hide a closing ) : `(cd sub && make) > log`.
     const tail = raw.replace(/(?:\s*(?:\d*>>?|&>>?|<)\s*\S+|\s*&)+\s*$/, "");
@@ -589,7 +702,8 @@ export function classify(command) {
     if (found.cd !== undefined) {
       dir = found.cd; // a cd, pushd or popd moved the folder
     } else {
-      risks.push(...found);
+      const segment = normalizeSegment(raw);
+      risks.push(...found.map((r) => ({ ...r, segment })));
     }
     for (let k = 0; k < closes && scopes.length > 0; k += 1) {
       dir = scopes.pop(); // a cd inside ( ... ) doesn't outlive it
@@ -730,7 +844,8 @@ function classifySegment(segment, dir, pushed) {
     risks.push({ kind: "migrate", tool: "prisma", label: "prisma migrate", dir });
   } else if (/\bmanage\.py\s+migrate\b/.test(joined)) {
     risks.push({ kind: "migrate", tool: "django", label: "manage.py migrate", dir });
-  } else if (!READ_ONLY.has(cmd) && args.includes("migrate")) {
+  } else if (!READ_ONLY.has(cmd) && (args[0] === "migrate" || (args[0] === "run" && args[1] === "migrate"))) {
+    // `make migrate`, `npm run migrate`: migrate as the subcommand, not any word
     risks.push({ kind: "migrate", tool: "unknown", label: "migrate", dir });
   }
   return risks;
@@ -1100,12 +1215,126 @@ export function parseSed(args, bsd) {
   if (fromFile) {
     return { sedArgs, files, safe: false, reason: "the sed script is read from a file, so I didn't run a dry run" };
   }
-  // Conservative: a w, W or e command (after any address) or an s///w or s///e flag.
-  const writes = /(^|[^A-Za-z])[wWe](\s|;|}|$)|\/[gpiImMe0-9]*[we](\s|;|}|$)/;
-  if (scripts.some((s) => writes.test(s))) {
-    return { sedArgs, files, safe: false, reason: "the sed script may write files or run commands (w, W or e), so I didn't run a dry run" };
+  // An allowlist, not a blocklist: the dry run runs before approval, and BSD sed
+  // has no --sandbox. Only s///, y///, d and p, with addresses, are dry-run.
+  if (!scripts.every(isPlainSedScript)) {
+    return { sedArgs, files, safe: false, reason: "only plain s///, y///, d and p scripts are dry-run, and this one is something else" };
   }
   return { sedArgs, files, safe: true };
+}
+
+/**
+ * Whether a sed script is only s/// (flags g, p, i, I, m, M and digits), y///, d
+ * and p commands, each with an optional address or range and !, separated by ;
+ * or newlines. Any other command (w, W, e, r, R, a, i, c, {, :, b, …) or an s
+ * flag outside that set (w, e) makes it false.
+ */
+export function isPlainSedScript(script) {
+  const s = String(script);
+  let i = 0;
+  const skipBlanks = () => {
+    while (s[i] === " " || s[i] === "\t") {
+      i += 1;
+    }
+  };
+  // Reads to the next unescaped `delim`, stopping after it; false on a newline or the end.
+  const readPart = (delim) => {
+    while (i < s.length) {
+      const c = s[i];
+      if (c === "\n") {
+        return false;
+      }
+      if (c === "\\") {
+        i += 2;
+        continue;
+      }
+      i += 1;
+      if (c === delim) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const readAddress = () => {
+    if (/[0-9]/.test(s[i] ?? "")) {
+      while (/[0-9~]/.test(s[i] ?? "")) {
+        i += 1;
+      }
+      return true;
+    }
+    if (s[i] === "$") {
+      i += 1;
+      return true;
+    }
+    if (s[i] === "/") {
+      i += 1;
+      if (!readPart("/")) {
+        return null;
+      }
+      while (s[i] === "I" || s[i] === "M") {
+        i += 1;
+      }
+      return true;
+    }
+    if (s[i] === "\\") {
+      const delim = s[i + 1];
+      if (delim === undefined || delim === "\n" || delim === "\\") {
+        return null;
+      }
+      i += 2;
+      return readPart(delim) ? true : null;
+    }
+    return false;
+  };
+  for (;;) {
+    while (s[i] === " " || s[i] === "\t" || s[i] === "\n" || s[i] === ";") {
+      i += 1;
+    }
+    if (i >= s.length) {
+      return true;
+    }
+    const first = readAddress();
+    if (first === null) {
+      return false;
+    }
+    if (first && s[i] === ",") {
+      i += 1;
+      if (s[i] === "+" || s[i] === "~") {
+        i += 1;
+      }
+      if (readAddress() !== true) {
+        return false;
+      }
+    }
+    skipBlanks();
+    if (s[i] === "!") {
+      i += 1;
+      skipBlanks();
+    }
+    const command = s[i];
+    i += 1;
+    if (command === "s" || command === "y") {
+      const delim = s[i];
+      if (delim === undefined || delim === "\\" || delim === "\n" || delim === " " || delim === "\t") {
+        return false;
+      }
+      i += 1;
+      if (!readPart(delim) || !readPart(delim)) {
+        return false;
+      }
+      if (command === "s") {
+        while (/[gpiIMm0-9]/.test(s[i] ?? "")) {
+          i += 1;
+        }
+      }
+    } else if (command !== "d" && command !== "p") {
+      return false;
+    }
+    skipBlanks();
+    if (i < s.length && s[i] !== ";" && s[i] !== "\n") {
+      return false; // anything after a command but a separator: a w file, a stray flag
+    }
+  }
 }
 
 // $1 is the number of sed arguments, then the arguments, then the files.
@@ -1188,7 +1417,7 @@ async function measureGit($, risk, cwd) {
         paths.push(a);
       }
     }
-    const run = await $.process.run(["git", "clean", "-n", ...flags, "--", ...paths], { cwd, timeoutMs: 15000 });
+    const run = await $.process.run([...GIT_SAFE, "clean", "-n", ...flags, "--", ...paths], { cwd, env: GIT_ENV, timeoutMs: 15000 });
     if (run.exitCode !== 0) {
       return { summary: "git clean (could not dry-run it)", lines: [], note: run.stderr.trim().slice(0, 200) };
     }
@@ -1203,7 +1432,7 @@ async function measureGit($, risk, cwd) {
       note: "From git clean -n. Untracked files are not in git, so they can't be recovered.",
     };
   }
-  const status = await $.process.run(["git", "status", "--porcelain"], { cwd, timeoutMs: 15000 });
+  const status = await $.process.run([...GIT_SAFE, "status", "--porcelain"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
   }
@@ -1213,7 +1442,7 @@ async function measureGit($, risk, cwd) {
   if (lost.length === 0 && risk.kind === "git-checkout") {
     return { skip: true }; // no unstaged changes to discard
   }
-  const stat = await $.process.run(["git", "diff", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, timeoutMs: 15000 });
+  const stat = await $.process.run([...GIT_SAFE, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   return {
     summary: lost.length === 0 ? "discard nothing: no uncommitted changes (HEAD may still move)" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
@@ -1231,17 +1460,22 @@ async function measurePush($, risk, cwd) {
   branch = (branch ?? "").replace(/^refs\/heads\//, "");
   if (!branch || branch === "HEAD") {
     // No refspec, or `git push origin HEAD`: the current branch to its namesake.
-    const head = await $.process.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeoutMs: 10000 });
+    const head = await $.process.run([...GIT_SAFE, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, env: GIT_ENV, timeoutMs: 10000 });
     branch = head.stdout.trim();
     source = "HEAD";
   }
   source = source || "HEAD";
+  // These come from the command line and reach git log as a revision: anything
+  // that could read as an option (--output=…) or isn't a plain name isn't measured.
+  if (![remote, branch, source].every(isPlainRevision)) {
+    return { summary: `force-push to ${remote}/${branch}`, lines: [], note: "Not measured: the remote or refspec isn't a plain name." };
+  }
   const ref = `${remote}/${branch}`;
-  const known = await $.process.run(["git", "rev-parse", "--verify", "--quiet", ref], { cwd, timeoutMs: 10000 });
+  const known = await $.process.run([...GIT_SAFE, "rev-parse", "--verify", "--quiet", "--end-of-options", ref], { cwd, env: GIT_ENV, timeoutMs: 10000 });
   if (known.exitCode !== 0) {
     return { summary: `force-push to ${ref}`, lines: [], note: `No local copy of ${ref}, so I can't tell which commits the push would drop. Run git fetch first.` };
   }
-  const log = await $.process.run(["git", "log", "--oneline", "--no-decorate", `${source}..${ref}`], { cwd, timeoutMs: 15000 });
+  const log = await $.process.run([...GIT_SAFE, "log", "--oneline", "--no-decorate", "--end-of-options", `${source}..${ref}`], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   const dropped = log.stdout.split("\n").filter((l) => l !== "");
   return {
     summary: dropped.length === 0 ? `force-push to ${ref}: drops no commits` : `force-push to ${ref}: drops ${dropped.length} ${dropped.length === 1 ? "commit" : "commits"}`,
@@ -1251,6 +1485,17 @@ async function measurePush($, risk, cwd) {
   };
 }
 
+/** A branch, remote or revision that can't be read as an option or a range. */
+export function isPlainRevision(name) {
+  return typeof name === "string" && /^[A-Za-z0-9_][A-Za-z0-9._\/@{}~^-]*$/.test(name) && !name.includes("..") && !name.endsWith(".lock");
+}
+
+// Git runs before approval, in a folder the command named, so the repository's own
+// config must not start programs: no fsmonitor, hooks, pager or external diff, no
+// system config, no prompts, no optional locks.
+export const GIT_SAFE = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external="];
+export const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" };
+
 const MIGRATION_LISTERS = {
   django: { argv: ["python3", "manage.py", "showmigrations", "--plan"], pending: (l) => l.startsWith("[ ]"), strip: (l) => l.slice(4) },
   alembic: { argv: ["alembic", "history", "-r", "current:head"], pending: (l) => l.includes("->"), strip: (l) => l },
@@ -1259,6 +1504,11 @@ const MIGRATION_LISTERS = {
 };
 
 async function measureMigrations($, risk, cwd) {
+  if (risk.verdict !== "allow") {
+    // Listing pending migrations runs the project's own code (manage.py, bin/rails,
+    // prisma), which must not happen before the person approves.
+    return { summary: `run ${risk.label}`, lines: [], note: "Not measured: listing pending migrations runs the project's own code, so it's only done when your rules already allow this command." };
+  }
   const lister = MIGRATION_LISTERS[risk.tool];
   if (lister === undefined) {
     return { summary: "run migrations", lines: [], note: "I can't list the pending migrations for this tool, so the list is not shown." };
@@ -1297,9 +1547,10 @@ export function size(bytes) {
 
 // ---- Drawing -----------------------------------------------------------------
 
-function paneRows(report) {
+function paneRows(report, command) {
   const body = report.sections.reduce((n, s) => n + 3 + s.lines.length + (s.more ? 1 : 0), 0);
-  return Math.min(30, 6 + body);
+  const commandRows = Math.ceil(shownCommand(command).length / 70); // the command wraps, never truncates
+  return Math.min(40, 6 + commandRows + body);
 }
 
 function draw(t, state) {
@@ -1327,7 +1578,11 @@ function draw(t, state) {
       ],
     });
   });
-  const approval = state.verdict === "allow" ? "Your rules allow this command; it's held because it's risky." : "Proceed also counts as the permission approval.";
+  const approval = state.verdict === "allow"
+    ? "Your rules allow this command; it's held because it's risky."
+    : state.covers
+      ? "Proceed also counts as the permission approval."
+      : "Other parts of this command need their own approval: the normal prompt follows Proceed.";
   return Box({
     flexDirection: "column",
     borderStyle: "round",
@@ -1335,7 +1590,7 @@ function draw(t, state) {
     paddingX: 1,
     children: [
       Text({ key: "title", bold: true, color: "yellow", children: "⚠ Impact check" }),
-      Text({ key: "cmd", children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: state.command })], wrap: "truncate-end" }),
+      Text({ key: "cmd", children: [Text({ dimColor: true, children: "Command  " }), Text({ bold: true, children: shownCommand(state.command) })], wrap: "wrap" }),
       ...sections,
       Box({
         key: "buttons",
@@ -1349,6 +1604,12 @@ function draw(t, state) {
       }),
     ],
   });
+}
+
+/** The whole command for the pane, wrapped; past 4000 characters the rest is counted, not hidden. */
+export function shownCommand(command) {
+  const max = 4000;
+  return command.length <= max ? command : `${command.slice(0, max)} … (+${command.length - max} more characters: read the full command before you Proceed)`;
 }
 
 function diffColor(line, section) {

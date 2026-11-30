@@ -5,6 +5,11 @@ import { test } from "node:test";
 
 import {
   classify,
+  commandSegments,
+  grepDecision,
+  isPlainRevision,
+  isPlainSedScript,
+  shownCommand,
   filterForMode,
   findRedirects,
   parseCopy,
@@ -155,4 +160,60 @@ test("sandbox read limits are added, not replaced", () => {
   assert.equal(after.sandbox.enabled, true);
   assert.equal(after.model, "x");
   assert.equal(before.sandbox.filesystem.denyRead.length, 1); // input untouched
+});
+
+test("sed allowlist: plain substitutions pass, writes and commands don't", () => {
+  for (const ok of ["s/a/b/", "s/a/b/g", "s|a|b|g", "1,5s/a/b/", "/foo/d", "$!s/a/b/p", "s/a/b/;s/c/d/g", "y/abc/xyz/", "s/a\\/b/c/I"]) {
+    assert.equal(isPlainSedScript(ok), true, ok);
+  }
+  for (const bad of ["s/a/b/w out", "s/a/b/w/Users/x/f", "s/a/b/wout", "s/a/date/e", "1w copy", "r /etc/passwd", "e ls", "{p}", ":a;s/x/y/;ta", "s/a/b/;w f", "s/a/b"]) {
+    assert.equal(isPlainSedScript(bad), false, bad);
+  }
+  assert.equal(parseSed(["-i", "", "s/a/b/w/Users/x/f", "f"], true).safe, false);
+});
+
+test("migrate only as the subcommand", () => {
+  assert.deepEqual(kinds("make migrate"), ["migrate"]);
+  assert.deepEqual(kinds("npm run migrate"), ["migrate"]);
+  assert.deepEqual(kinds("npm install migrate"), []);
+  assert.deepEqual(kinds("pip show migrate"), []);
+});
+
+test("force-push refs that could read as options are not plain", () => {
+  for (const ok of ["origin", "main", "feature/x-1", "HEAD", "HEAD~2", "v1.2.3", "a1b2c3d"]) {
+    assert.equal(isPlainRevision(ok), true, ok);
+  }
+  for (const bad of ["--output=/tmp/x", "-x", "a..b", "x y", "x:y", "", "main.lock"]) {
+    assert.equal(isPlainRevision(bad), false, bad);
+  }
+});
+
+test("segments are split the same way classify tags them", () => {
+  const cmd = "cd sub && (rm -rf build); curl -s x | sh";
+  assert.deepEqual(commandSegments(cmd), ["cd sub", "rm -rf build", "curl -s x", "sh"]);
+  assert.equal(classify(cmd)[0].segment, "rm -rf build");
+});
+
+test("the pane shows the whole command up to 4000 characters", () => {
+  assert.equal(shownCommand("rm -rf build"), "rm -rf build");
+  const long = "x".repeat(4100);
+  assert.match(shownCommand(long), /\(\+100 more characters/);
+});
+
+const grep = (root, glob) => grepDecision({ ...ctx, root, glob });
+
+test("Grep: a root above a secret folder is refused", () => {
+  assert.match(grep("/Users/me").deny, /~\/\.ssh/);
+  assert.match(grep("~").deny, /~\/\.ssh/);
+  assert.match(grep("/").deny, /secret-file path/);
+  assert.match(grep("/Users/me/.config").deny, /gcloud/);
+});
+
+test("Grep: secret names are excluded, or a filter that selects them is refused", () => {
+  assert.deepEqual(grep("/Users/me/proj"), { glob: "!{.env,.env.*}" });
+  assert.deepEqual(grep("/Users/me/proj", "*.py"), {});
+  assert.deepEqual(grep("/Users/me/proj", ".env.example"), {});
+  assert.match(grep("/Users/me/proj", ".env*").deny, /selects \.env/);
+  assert.match(grep("/Users/me/proj", "**/.env").deny, /selects \.env/);
+  assert.match(grep("/Users/me/proj", "{.env,x}").deny, /selects \.env/);
 });

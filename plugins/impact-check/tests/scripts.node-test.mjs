@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { CHMOD_SCRIPT, OVERWRITE_SCRIPT, REALPATH_SCRIPT, RM_SCRIPT, SED_SCRIPT, parseSed } from "../hooks/impact-check.mjs";
+import { CHMOD_SCRIPT, GIT_ENV, GIT_SAFE, OVERWRITE_SCRIPT, REALPATH_SCRIPT, RM_SCRIPT, SED_SCRIPT, parseSed } from "../hooks/impact-check.mjs";
 
 let dir;
 const run = (script, ...args) => {
@@ -97,4 +97,24 @@ test("realpath: follows a symlink, and handles a file that doesn't exist yet", (
   assert.match(real, /\/vault\/key$/);
   const [missing] = run(REALPATH_SCRIPT, join(dir, "innocent/new.txt"));
   assert.match(missing, /\/vault\/new\.txt$/);
+});
+
+test("git: a repository's fsmonitor program doesn't run under GIT_SAFE", () => {
+  const repo = mkdtempSync(join(tmpdir(), "impact-check-git-"));
+  try {
+    const git = (args, env = {}) => spawnSync(args[0], args.slice(1), { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } });
+    git(["git", "init", "-q"]);
+    writeFileSync(join(repo, "hook.sh"), `#!/bin/sh\ntouch "${repo}/ran"\nexit 1\n`);
+    chmodSync(join(repo, "hook.sh"), 0o755);
+    git(["git", "config", "core.fsmonitor", join(repo, "hook.sh")]);
+    writeFileSync(join(repo, "a.txt"), "x");
+
+    git([...GIT_SAFE, "status", "--porcelain"], GIT_ENV);
+    assert.equal(existsSync(join(repo, "ran")), false, "GIT_SAFE must keep fsmonitor off");
+
+    git(["git", "status", "--porcelain"]); // control: plain git does run it
+    assert.equal(existsSync(join(repo, "ran")), true, "control: plain git status runs core.fsmonitor");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

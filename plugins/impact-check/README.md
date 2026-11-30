@@ -30,10 +30,10 @@ commands.
 | `git checkout .`, `git restore .` | Files with unstaged changes. |
 | `git clean …` | Untracked paths it would remove, from `git clean -n` with the same flags. |
 | `git push --force` / `-f` / `--force-with-lease` / `+ref` | Commits on the remote branch your HEAD doesn't have. |
-| `manage.py migrate`, `db:migrate`, `alembic upgrade`, `prisma migrate` (also via `uv run …`) | Pending migrations, from the tool's own status command. |
+| `manage.py migrate`, `db:migrate`, `alembic upgrade`, `prisma migrate` (also via `uv run …`), `make migrate`, `npm run migrate` | Pending migrations, from the tool's own status command — only when your rules already allow the command, since listing them runs the project's code. Otherwise "not measured". |
 | `> file`, `2> file`, `&> file`, `>\| file` | The existing files that would be replaced, with sizes. |
 | `mv`, `cp` onto existing files (not `-n`) | The existing destinations that would be replaced. |
-| `sed -i` | A diff from a dry run of the same `sed` without `-i`, run from an empty temp folder (with `--sandbox` on GNU sed). Scripts that write or run commands (`w`, `W`, `e`) or come from a file aren't dry-run. |
+| `sed -i` | A diff from a dry run of the same `sed` without `-i`. Only plain scripts are dry-run: `s///` (flags `g p i I m M` and digits), `y///`, `d` and `p`, with addresses. Anything else (`w`, `e`, `r`, a script file, …) is "not measured". The dry run runs from an empty temp folder, with `--sandbox` on GNU sed. |
 | `chmod` | Current mode → new mode for each path (`-R` included). |
 
 - **Nothing to change, no pane.** If the dry run shows nothing would change (no file
@@ -43,6 +43,12 @@ commands.
 - **Several risks on one line** (`echo x > a && rm -rf b`) are shown together.
 - `cd dir &&`, `pushd`/`popd` and `git -C dir` are followed, and here-document bodies
   aren't read as commands.
+- The pane shows the **whole command**, wrapped (past 4000 characters it says how much
+  more there is).
+- **Measuring runs nothing from the project before you approve**, except as noted for
+  migrations. Git runs with the repository's fsmonitor, hooks, pager and external diff
+  turned off and without system config; force-push refs that could read as options
+  aren't measured.
 
 ### How it works with your permission rules
 
@@ -52,7 +58,7 @@ the pane:
 
 | Verdict | What happens |
 |---|---|
-| **ask** | The pane opens; **Proceed is the approval** and the normal prompt is skipped. |
+| **ask** | The pane opens. **Proceed is the approval**, and the normal prompt is skipped, when every part of the command the pane doesn't show is allowed by your rules on its own and no shown part hides a `$( )` or backtick substitution. Otherwise the pane says so and the normal prompt follows Proceed. |
 | **allow** | Still held when it's a covered kind, e.g. `git checkout .` or `uv run … migrate`. |
 | **deny** | Refused by Claude Code; no pane. |
 | ask, but not a covered kind (`curl`, `brew`, …) | The normal permission prompt. |
@@ -88,7 +94,10 @@ Always readable: `.env.example`, `.env.sample`, `.env.template`,
 
 Two layers:
 
-- **Claude's file tools** (Read, Grep, Glob) are refused on those paths. Immediate.
+- **Claude's file tools** (Read, Grep, Glob) are refused on those paths, as written or
+  through a symlink. Grep is also refused when it searches a folder above a secret
+  folder (`~`, `/`, `~/.config`) or with a file filter that selects secret names
+  (`.env*`); otherwise it runs with those names excluded (`!{.env,.env.*}`). Immediate.
 - **Sandboxed Bash**: the paths are added to `sandbox.filesystem.denyRead` (and the
   exemptions to `allowRead`) in the settings Claude Code reads. Your `settings.json` is
   not edited. This applies when Claude Code (re)loads its settings, so a change made with
@@ -113,9 +122,12 @@ Two layers:
 - The sandbox layer only covers sandboxed Bash: commands in `sandbox.excludedCommands`
   or run with the sandbox turned off aren't limited. With the sandbox disabled, only the
   file-tool layer applies (`/impact-check` says so).
-- Grep over a folder that contains a secret file isn't blocked (ripgrep normally skips
-  gitignored files such as `.env`). Symlinks are followed: a path is refused if either
-  the path as written or its real path matches.
+- Grep inside a project skips secret names by an exclude filter, which also skips
+  `.env.example` (Read still opens it). Glob only lists names, so it's checked on its
+  search root alone.
+- Git's own config is defused for fsmonitor, hooks, pager and external diff, but a
+  repository's `.gitattributes` filters can still run during `git status`. Measuring a
+  repository you don't trust isn't fully safe.
 - In auto mode, Proceed approves the call directly; the classifier isn't asked.
 
 ## Development

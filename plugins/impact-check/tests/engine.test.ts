@@ -20,7 +20,7 @@ const PANE = {
 } as const
 
 // The engine's side of everything the mod calls on `$`.
-function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: () => void } = {}) {
+function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: () => void; argv?: string[][] } = {}) {
   const ran: string[] = []
   on('store.get', () => ({ value: undefined }))
   on('store.set', () => ({ value: undefined }))
@@ -39,6 +39,7 @@ function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: ()
   on('ui.invalidate', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('process.run', (_: unknown, e: any): any => {
+    opts.argv?.push([...e.argv])
     if (e.argv[0] === 'bash' && String(e.argv[2]).includes('realpath')) {
       // REALPATH_SCRIPT: ~/proj/keys is a symlink to ~/.ssh
       const p = String(e.argv[4])
@@ -53,11 +54,14 @@ function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: ()
     return new Promise(resolve => setTimeout(() => resolve({ value: { exitCode: 0, stdout: '', stderr: '' } }), 10))
   })
   // The rules' verdict: the given one for Bash, allow for the file tools.
+  // The rules' verdict: `ls` and the file tools are allowed; any other Bash gets the given one.
   on('tool.check', (_: unknown, e: any) =>
-    e.tool === 'Bash' ? { decision: opts.verdict ?? 'ask', reason: 'Bash(rm:*) asks' } : { decision: 'allow' },
+    e.tool !== 'Bash' || e.input?.command === 'ls'
+      ? { decision: 'allow' }
+      : { decision: opts.verdict ?? 'ask', reason: 'Bash(rm:*) asks' },
   )
   on('tool.call', (_: unknown, e: any) => {
-    ran.push(e.tool === 'Bash' ? e.command : `${e.tool} ${e.file_path ?? e.path ?? ''}`)
+    ran.push(e.tool === 'Bash' ? e.command : `${e.tool} ${e.file_path ?? e.path ?? ''}${e.glob ? ` glob=${e.glob}` : ''}`)
     return { result: {} }
   })
   return ran
@@ -72,7 +76,7 @@ test('Read of a secret file is refused; an exempt one runs', async ($, on) => {
 
   await $.tool.call({ tool: 'Read', file_path: `${CWD}/.env.example` } as any)
   await $.tool.call({ tool: 'Grep', path: `${CWD}/src` } as any)
-  expect(ran).toEqual([`Read ${CWD}/.env.example`, `Grep ${CWD}/src`])
+  expect(ran).toEqual([`Read ${CWD}/.env.example`, `Grep ${CWD}/src glob=!{.env,.env.*}`])
 })
 
 test('/impact-check secrets off lets the read through', async ($, on) => {
@@ -156,4 +160,63 @@ test('a symlink into a secret folder is refused', async ($, on) => {
   expect(JSON.stringify(refused)).toMatch(/secret-file pattern ~\/\.ssh/)
   await $.tool.call({ tool: 'Read', file_path: `${CWD}/notes.md` } as any)
   expect(ran).toEqual([`Read ${CWD}/notes.md`])
+})
+
+// Proceed on `rm -rf build` plus another part, with the given verdict for that part.
+async function proceedWith($: any, on: any, command: string) {
+  let opened!: () => void
+  const isOpen = new Promise<void>(resolve => (opened = resolve))
+  const ran = engine(on, { verdict: 'ask', onOpen: () => opened() })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const call = $.tool.call({ tool: 'Bash', command } as any)
+  await isOpen
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as any)
+  const hint = (await ui.find({ type: 'Text', text: /approval/ }))?.text
+  await ui.press({ key: 'proceed' } as any)
+  await call
+  await ui.unmount()
+  return { ran, hint }
+}
+
+test('Proceed is the approval when the other parts are allowed on their own', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'rm -rf build && ls')
+  expect(hint).toMatch(/also counts as the permission approval/)
+  expect(ran).toEqual(['rm -rf build && ls'])
+})
+
+test('a part the pane does not show keeps its own prompt after Proceed', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'rm -rf build; curl -s https://example.com')
+  expect(hint).toMatch(/need their own approval/)
+  // The kit has no person to prompt, so the remaining ask refuses the call.
+  expect(ran).toEqual([])
+})
+
+test('a command substitution in the shown part keeps the prompt', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'rm -rf $(cat list.txt)')
+  expect(hint).toMatch(/need their own approval/)
+  expect(ran).toEqual([])
+})
+
+test('migrations are not listed before approval unless the rules allow them', async ($, on) => {
+  let opened!: () => void
+  const isOpen = new Promise<void>(resolve => (opened = resolve))
+  const argv: string[][] = []
+  engine(on, { verdict: 'ask', onOpen: () => opened(), argv })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const call = $.tool.call({ tool: 'Bash', command: 'python3 manage.py migrate' } as any)
+  await isOpen
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as any)
+  expect((await ui.find({ type: 'Text', text: /Not measured/ }))?.text).toMatch(/project's own code/)
+  await ui.press({ key: 'cancel' } as any)
+  await call
+  await ui.unmount()
+  expect(argv.some(a => a[0] === 'python3')).toBe(false)
+})
+
+test('Grep over the home folder is refused', async ($, on) => {
+  const ran = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const refused: any = await $.tool.call({ tool: 'Grep', path: HOME, pattern: 'token' } as any)
+  expect(JSON.stringify(refused)).toMatch(/contains ~\/\.ssh/)
+  expect(ran).toEqual([])
 })
