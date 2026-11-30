@@ -13,6 +13,7 @@ plugin-specific rules — read it before editing that plugin.
 |---|---|---|
 | `vibe-coding` | `plugins/vibe-coding/` | Full-lifecycle AI-agent software building (skill, `/vibe` command, 5 sub-agents) |
 | `second-brain` | `plugins/second-brain/` | LLM-maintained Obsidian knowledge base (7 interoperating skills) |
+| `impact-check` | `plugins/impact-check/` | Mod (hooks module): previews risky shell commands, one approval, secret-file block. Apache-2.0 |
 
 ## Layout
 
@@ -21,6 +22,7 @@ plugin-specific rules — read it before editing that plugin.
 plugins/<name>/
   .claude-plugin/plugin.json      # plugin manifest (name, version, description, …)
   skills/ agents/ commands/       # components, auto-discovered by Claude Code
+  hooks/hooks.json                # a mod's hooks module (impact-check)
   README.md CHANGELOG.md CLAUDE.md
 README.md                         # marketplace overview + install commands
 notes/                            # private dev notes — gitignored

@@ -1,0 +1,6 @@
+{
+  "description": "impact-check: holds risky Bash commands and shows what they would change, makes the pane's Proceed the permission approval, and blocks reads of secret files.",
+  "modules": [
+    "./impact-check.mjs"
+  ]
+}

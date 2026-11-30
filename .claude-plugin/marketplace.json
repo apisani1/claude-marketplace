@@ -17,6 +17,11 @@
       "name": "second-brain",
       "source": "./plugins/second-brain",
       "description": "LLM-maintained Obsidian knowledge base: ingest sources into an interlinked wiki, with optional current-state memory and local semantic search."
+    },
+    {
+      "name": "impact-check",
+      "source": "./plugins/impact-check",
+      "description": "A mod that shows what a risky shell command would change before it runs, with one approval, and blocks reads of secret files."
     }
   ]
 }

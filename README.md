@@ -10,6 +10,7 @@ Add the marketplace once, then install the plugins you want:
 /plugin marketplace add apisani1/claude-marketplace
 /plugin install vibe-coding@apisani1
 /plugin install second-brain@apisani1
+/plugin install impact-check@apisani1
 ```
 
 Run `/plugin marketplace update apisani1` later to pick up new versions.
@@ -20,6 +21,7 @@ Run `/plugin marketplace update apisani1` later to pick up new versions.
 |---|---|---|---|
 | [vibe-coding](plugins/vibe-coding/) | 2.0.1 | 1 skill, `/vibe` command, 5 sub-agents | Full-lifecycle AI-agent software building |
 | [second-brain](plugins/second-brain/) | 1.0.0 | 7 skills | LLM-maintained Obsidian knowledge base |
+| [impact-check](plugins/impact-check/) | 0.1.0 | 1 hooks module (mod), `/impact-check` command | Previews risky shell commands before they run; blocks secret-file reads |
 
 ### vibe-coding
 
@@ -54,9 +56,20 @@ Optional features:
 
 Under a plugin install the skills are `/second-brain:second-brain-ingest` and so on. See the [plugin README](plugins/second-brain/README.md).
 
+### impact-check
+
+A mod (a plugin with a hooks module) that holds a risky shell command, works out what it would change, and asks you to **Proceed** or **Cancel**.
+
+- **Covered:** `rm -r/-f`, `git reset --hard`, `git checkout .`/`restore .`, `git clean`, force pushes, migrations, overwrites by `>`/`mv`/`cp`, `sed -i` (as a dry-run diff) and `chmod`. No pane when the dry run shows nothing would change.
+- **One approval:** for commands your permission rules would ask about, Proceed is the approval. Allowed-but-risky commands are still held; denied ones get no pane.
+- **Auto mode:** `/impact-check auto always|irreversible|defer`.
+- **Secret files:** Read, Grep, Glob and sandboxed Bash can't read `~/.ssh`, cloud credentials, `.env` files or token stores; `/impact-check secrets add|remove|off`.
+
+Derived from Anthropic's Blast Radius mod, Apache-2.0. See the [plugin README](plugins/impact-check/README.md).
+
 ## Using the skills without the plugin system
 
-Every plugin also works as a manual install. Copy or symlink its components into `~/.claude/`: `skills/<name>/` to `~/.claude/skills/`, `agents/*.md` to `~/.claude/agents/`, and `commands/*.md` to `~/.claude/commands/`. Symlinks into a clone of this repo keep you current with `git pull`. Manual installs are invoked without the plugin prefix (`/vibe`, `/second-brain-ingest`). Each plugin README lists exactly what to link.
+Every plugin also works as a manual install. Copy or symlink its components into `~/.claude/`: `skills/<name>/` to `~/.claude/skills/`, `agents/*.md` to `~/.claude/agents/`, and `commands/*.md` to `~/.claude/commands/`. Symlinks into a clone of this repo keep you current with `git pull`. Manual installs are invoked without the plugin prefix (`/vibe`, `/second-brain-ingest`). Each plugin README lists exactly what to link. impact-check is a mod, so it has no skills to link: install it as a plugin, or load the folder with `claude --plugin-dir plugins/impact-check`.
 
 ## Repository layout
 
@@ -65,6 +78,7 @@ Every plugin also works as a manual install. Copy or symlink its components into
 plugins/
   vibe-coding/                    # .claude-plugin/plugin.json, skills/, agents/, commands/, evals/, examples/
   second-brain/                   # .claude-plugin/plugin.json, skills/
+  impact-check/                   # .claude-plugin/plugin.json, hooks/ (mod), tests/
 ```
 
 Each plugin keeps its own README, version and (where present) CHANGELOG. To add a plugin, create `plugins/<name>/.claude-plugin/plugin.json` and add an entry with `"source": "./plugins/<name>"` to `marketplace.json`. Then check it with `claude plugin validate .`.
@@ -81,4 +95,4 @@ This repo was previously `apisani1/vibe-coding`, a single-plugin marketplace nam
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE), except impact-check, which is Apache-2.0 (see its [LICENSE](plugins/impact-check/LICENSE) and [NOTICE](plugins/impact-check/NOTICE)).

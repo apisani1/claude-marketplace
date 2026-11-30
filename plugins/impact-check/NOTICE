@@ -1,0 +1,9 @@
+impact-check
+Copyright 2026 Antonio Pisani
+
+This product includes software derived from "Blast Radius" 0.1.0, a Claude Code
+playground mod, Copyright 2026 Anthropic PBC, licensed under the Apache License,
+Version 2.0. hooks/impact-check.mjs was modified from that work; its header lists
+the changes.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).

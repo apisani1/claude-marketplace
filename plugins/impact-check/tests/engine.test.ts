@@ -1,0 +1,159 @@
+// Engine-level tests: run with `claude plugin test plugins/impact-check`.
+// Nothing sits beneath the plugin: each `on` hook here stands for the engine.
+import { expect, test } from 'claude-code/testing'
+
+const HOME = '/Users/me'
+const CWD = '/Users/me/proj'
+
+const PANE = {
+  plugin: 'impact-check',
+  component: 'Pane',
+  requestId: 'impact-check',
+  props: {
+    title: 'Impact check',
+    isFocused: true,
+    bodyColumns: 80,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 24 },
+    view: {},
+  },
+} as const
+
+// The engine's side of everything the mod calls on `$`.
+function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: () => void } = {}) {
+  const ran: string[] = []
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'impact-check' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: CWD }))
+  on('env.get', () => ({ value: HOME }))
+  // Time runs 60x fast, so a hold no press reaches times out in ~10 s instead of hanging.
+  const start = Date.now()
+  on('clock.now', () => ({ value: (Date.now() - start) * 60 }))
+  on('ui.open', () => {
+    opts.onOpen?.()
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_: unknown, e: any): any => {
+    if (e.argv[0] === 'bash' && String(e.argv[2]).includes('realpath')) {
+      // REALPATH_SCRIPT: ~/proj/keys is a symlink to ~/.ssh
+      const p = String(e.argv[4])
+      const real = p.startsWith(`${CWD}/keys/`) ? p.replace(`${CWD}/keys/`, `${HOME}/.ssh/`) : p
+      return { value: { exitCode: 0, stdout: `${real}\n`, stderr: '' } }
+    }
+    if (e.argv[0] === 'bash') {
+      // RM_SCRIPT's answer: 2 files, 3 KB, 1 path; then the file list.
+      return { value: { exitCode: 0, stdout: '2 3072 1\nbuild/a.o\nbuild/b.o\n', stderr: '' } }
+    }
+    // sleep: really wait a little, so the hold loop yields to the test's press
+    return new Promise(resolve => setTimeout(() => resolve({ value: { exitCode: 0, stdout: '', stderr: '' } }), 10))
+  })
+  // The rules' verdict: the given one for Bash, allow for the file tools.
+  on('tool.check', (_: unknown, e: any) =>
+    e.tool === 'Bash' ? { decision: opts.verdict ?? 'ask', reason: 'Bash(rm:*) asks' } : { decision: 'allow' },
+  )
+  on('tool.call', (_: unknown, e: any) => {
+    ran.push(e.tool === 'Bash' ? e.command : `${e.tool} ${e.file_path ?? e.path ?? ''}`)
+    return { result: {} }
+  })
+  return ran
+}
+
+test('Read of a secret file is refused; an exempt one runs', async ($, on) => {
+  const ran = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+
+  const refused: any = await $.tool.call({ tool: 'Read', file_path: `${HOME}/.ssh/id_ed25519` } as any)
+  expect(JSON.stringify(refused)).toMatch(/secret-file pattern ~\/\.ssh/)
+
+  await $.tool.call({ tool: 'Read', file_path: `${CWD}/.env.example` } as any)
+  await $.tool.call({ tool: 'Grep', path: `${CWD}/src` } as any)
+  expect(ran).toEqual([`Read ${CWD}/.env.example`, `Grep ${CWD}/src`])
+})
+
+test('/impact-check secrets off lets the read through', async ($, on) => {
+  const ran = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const out: any = await $.command.run({ command: 'impact-check', args: 'secrets off' } as any)
+  expect(String(out?.text)).toMatch(/off for this session/)
+  await $.tool.call({ tool: 'Read', file_path: `${CWD}/.env` } as any)
+  expect(ran).toEqual([`Read ${CWD}/.env`])
+})
+
+// The settings.read merge is covered by withSecretSandbox in pure.node-test.mjs:
+// the test kit's `$` has no settings noun.
+
+test('Proceed runs an ask-listed command with no second approval', async ($, on) => {
+  let opened!: () => void
+  const isOpen = new Promise<void>(resolve => (opened = resolve))
+  const ran = engine(on, { verdict: 'ask', onOpen: () => opened() })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+
+  const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build' } as any)
+  await isOpen
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as any)
+  expect((await ui.find({ type: 'Text', text: /delete 2 files/ }))?.text).toMatch(/delete 2 files/)
+  await ui.press({ key: 'proceed' } as any)
+  await call
+  await ui.unmount()
+
+  // The test's tool.check answers ask; only the pane's approval lets it run.
+  expect(ran).toEqual(['rm -rf build'])
+})
+
+test('Cancel refuses the command and says why', async ($, on) => {
+  let opened!: () => void
+  const isOpen = new Promise<void>(resolve => (opened = resolve))
+  const ran = engine(on, { verdict: 'ask', onOpen: () => opened() })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+
+  const call = $.tool.call({ tool: 'Bash', command: 'rm -rf build' } as any)
+  await isOpen
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as any)
+  await ui.press({ key: 'cancel' } as any)
+  const result: any = await call
+  await ui.unmount()
+
+  expect(ran).toEqual([])
+  expect(JSON.stringify(result)).toMatch(/the user pressed Cancel/)
+})
+
+test('a denied command gets no pane', async ($, on) => {
+  let paneOpened = false
+  const ran = engine(on, { verdict: 'deny', onOpen: () => (paneOpened = true) })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'rm -rf build' } as any)
+  expect(paneOpened).toBe(false)
+  expect(ran).toEqual([])
+})
+
+test('a harmless command passes straight through', async ($, on) => {
+  let paneOpened = false
+  const ran = engine(on, { verdict: 'allow', onOpen: () => (paneOpened = true) })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ls -la' } as any)
+  expect(paneOpened).toBe(false)
+  expect(ran).toEqual(['ls -la'])
+})
+
+test('control: an ask with no pane approval is not run here', async ($, on) => {
+  // Proves the Proceed test means something: the same ask verdict, for a command
+  // impact-check doesn't hold, is refused (the kit has no person to prompt).
+  const ran = engine(on, { verdict: 'ask' })
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'curl https://example.com' } as any)
+  expect(ran).toEqual([])
+})
+
+test('a symlink into a secret folder is refused', async ($, on) => {
+  const ran = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const refused: any = await $.tool.call({ tool: 'Read', file_path: `${CWD}/keys/id_ed25519` } as any)
+  expect(JSON.stringify(refused)).toMatch(/secret-file pattern ~\/\.ssh/)
+  await $.tool.call({ tool: 'Read', file_path: `${CWD}/notes.md` } as any)
+  expect(ran).toEqual([`Read ${CWD}/notes.md`])
+})
