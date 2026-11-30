@@ -6,7 +6,11 @@ import { test } from "node:test";
 import {
   classify,
   commandSegments,
-  grepDecision,
+  coverageBlocker,
+  filterOverrides,
+  grepGlobDenial,
+  grepRootDenial,
+  secretNames,
   isPlainRevision,
   isPlainSedScript,
   shownCommand,
@@ -200,20 +204,51 @@ test("the pane shows the whole command up to 4000 characters", () => {
   assert.match(shownCommand(long), /\(\+100 more characters/);
 });
 
-const grep = (root, glob) => grepDecision({ ...ctx, root, glob });
+const rootDenial = (abs, patterns = DEFAULT_SECRET_PATHS) => grepRootDenial(abs, abs, { ...ctx, patterns });
 
-test("Grep: a root above a secret folder is refused", () => {
-  assert.match(grep("/Users/me").deny, /~\/\.ssh/);
-  assert.match(grep("~").deny, /~\/\.ssh/);
-  assert.match(grep("/").deny, /secret-file path/);
-  assert.match(grep("/Users/me/.config").deny, /gcloud/);
+test("Grep root: above, at or inside a secret folder is refused", () => {
+  assert.match(rootDenial("/Users/me"), /contains ~\/\.ssh/);
+  assert.match(rootDenial("/"), /contains/);
+  assert.match(rootDenial("/Users/me/.config"), /gcloud/);
+  assert.match(rootDenial("/Users/me/.ssh/keys"), /is inside ~\/\.ssh/);
+  assert.equal(rootDenial("/Users/me/proj"), null);
 });
 
-test("Grep: secret names are excluded, or a filter that selects them is refused", () => {
-  assert.deepEqual(grep("/Users/me/proj"), { glob: "!{.env,.env.*}" });
-  assert.deepEqual(grep("/Users/me/proj", "*.py"), {});
-  assert.deepEqual(grep("/Users/me/proj", ".env.example"), {});
-  assert.match(grep("/Users/me/proj", ".env*").deny, /selects \.env/);
-  assert.match(grep("/Users/me/proj", "**/.env").deny, /selects \.env/);
-  assert.match(grep("/Users/me/proj", "{.env,x}").deny, /selects \.env/);
+test("Grep root: wildcard patterns are placed by their fixed folder", () => {
+  const patterns = [...DEFAULT_SECRET_PATHS, "~/certs/*.key"];
+  assert.match(rootDenial("/Users/me/certs", patterns), /certs\/\*\.key/);
+  assert.match(rootDenial("/Users/me/certs/sub", patterns), /is inside/);
+  assert.equal(rootDenial("/Users/me/proj", patterns), null);
+});
+
+test("Grep filter: judged against the secret files actually there", () => {
+  const names = secretNames(DEFAULT_SECRET_PATHS);
+  assert.deepEqual(names, [".env", ".env.*"]);
+  assert.equal(grepGlobDenial("*.py", names, [".env", "api/.env.staging"]), null);
+  assert.match(grepGlobDenial("*.staging", names, ["api/.env.staging"]), /selects api\/\.env\.staging/);
+  assert.match(grepGlobDenial("*.{js,local}", names, [".env.local"]), /selects/);
+  assert.match(grepGlobDenial(".env*", names, [".env"]), /selects \.env/);
+  assert.equal(grepGlobDenial(".env*", names, []), null); // nothing secret there to select
+  assert.match(grepGlobDenial("!*.md", names, []), /can't be checked/);
+  assert.match(grepGlobDenial("[.]env", names, []), /can't be checked/);
+  assert.match(grepGlobDenial("src/*.ts", names, []), /can't be checked/);
+  assert.match(grepGlobDenial("*.py", names, null), /couldn't be checked/);
+});
+
+test("git filters in a repository's config become cat", () => {
+  const out = filterOverrides("filter.lfs.clean git-lfs clean -- %f\nfilter.lfs.process git-lfs filter-process\nfilter.a.b.smudge x\ncore.bare false\n");
+  assert.deepEqual(out.filter((x) => x !== "-c"), [
+    "filter.lfs.clean=cat", "filter.lfs.smudge=cat", "filter.lfs.process=", "filter.lfs.required=false",
+    "filter.a.b.clean=cat", "filter.a.b.smudge=cat", "filter.a.b.process=", "filter.a.b.required=false",
+  ]);
+  assert.deepEqual(filterOverrides(""), []);
+});
+
+test("Proceed's approval is withheld where the splitter could misread the line", () => {
+  for (const ok of ["rm -rf build && ls", "rm -rf build 2>&1", "rm -rf x &> log", "sed -i 's/a/b/' f", "cd sub && rm -rf out"]) {
+    assert.equal(coverageBlocker(ok), null, ok);
+  }
+  for (const bad of ["rm -rf x & curl e", 'rm -rf "a;b"', "rm -rf $(cat l)", "rm -rf `cat l`", "diff <(a) b; rm -rf x", "cat <<EOF\nx\nEOF", "rm -rf x \\; y", "ls |& tee", "echo 'open"]) {
+    assert.notEqual(coverageBlocker(bad), null, bad);
+  }
 });

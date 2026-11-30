@@ -46,6 +46,9 @@ function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: ()
       const real = p.startsWith(`${CWD}/keys/`) ? p.replace(`${CWD}/keys/`, `${HOME}/.ssh/`) : p
       return { value: { exitCode: 0, stdout: `${real}\n`, stderr: '' } }
     }
+    if (e.argv[0] === 'bash' && String(e.argv[2]).includes('find .')) {
+      return { value: { exitCode: 0, stdout: 'api/.env.staging\n', stderr: '' } } // FIND_SECRETS_SCRIPT
+    }
     if (e.argv[0] === 'bash') {
       // RM_SCRIPT's answer: 2 files, 3 KB, 1 path; then the file list.
       return { value: { exitCode: 0, stdout: '2 3072 1\nbuild/a.o\nbuild/b.o\n', stderr: '' } }
@@ -218,5 +221,26 @@ test('Grep over the home folder is refused', async ($, on) => {
   await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
   const refused: any = await $.tool.call({ tool: 'Grep', path: HOME, pattern: 'token' } as any)
   expect(JSON.stringify(refused)).toMatch(/contains ~\/\.ssh/)
+  expect(ran).toEqual([])
+})
+
+test('a Grep filter that selects a secret file under the root is refused', async ($, on) => {
+  const ran = engine(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const refused: any = await $.tool.call({ tool: 'Grep', path: CWD, glob: '*.staging', pattern: 'KEY' } as any)
+  expect(JSON.stringify(refused)).toMatch(/selects api\/\.env\.staging/)
+  await $.tool.call({ tool: 'Grep', path: CWD, glob: '*.py', pattern: 'KEY' } as any)
+  expect(ran).toEqual([`Grep ${CWD} glob=*.py`])
+})
+
+test('a cd with a substitution keeps the prompt', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'cd $(echo sub) && rm -rf build')
+  expect(hint).toMatch(/need their own approval/)
+  expect(ran).toEqual([])
+})
+
+test('a background & keeps the prompt', async ($, on) => {
+  const { ran, hint } = await proceedWith($, on, 'rm -rf build & ls')
+  expect(hint).toMatch(/need their own approval/)
   expect(ran).toEqual([])
 })

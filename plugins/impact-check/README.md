@@ -46,9 +46,10 @@ commands.
 - The pane shows the **whole command**, wrapped (past 4000 characters it says how much
   more there is).
 - **Measuring runs nothing from the project before you approve**, except as noted for
-  migrations. Git runs with the repository's fsmonitor, hooks, pager and external diff
-  turned off and without system config; force-push refs that could read as options
-  aren't measured.
+  migrations. Git runs without system or global config, with the repository's
+  fsmonitor, hooks, pager and external diff turned off and every filter driver it
+  defines replaced by `cat`; force-push refs that could read as options aren't
+  measured.
 
 ### How it works with your permission rules
 
@@ -58,7 +59,7 @@ the pane:
 
 | Verdict | What happens |
 |---|---|
-| **ask** | The pane opens. **Proceed is the approval**, and the normal prompt is skipped, when every part of the command the pane doesn't show is allowed by your rules on its own and no shown part hides a `$( )` or backtick substitution. Otherwise the pane says so and the normal prompt follows Proceed. |
+| **ask** | The pane opens. **Proceed is the approval**, and the normal prompt is skipped, when every part of the command the pane doesn't show is allowed by your rules on its own, and the line has nothing the simple splitter could misread: no `$( )`, backticks, `<( )`/`>( )`, here-document, background `&`, `\|&`, separator inside quotes or after a backslash. Otherwise the pane says so and the normal prompt follows Proceed. |
 | **allow** | Still held when it's a covered kind, e.g. `git checkout .` or `uv run … migrate`. |
 | **deny** | Refused by Claude Code; no pane. |
 | ask, but not a covered kind (`curl`, `brew`, …) | The normal permission prompt. |
@@ -95,9 +96,11 @@ Always readable: `.env.example`, `.env.sample`, `.env.template`,
 Two layers:
 
 - **Claude's file tools** (Read, Grep, Glob) are refused on those paths, as written or
-  through a symlink. Grep is also refused when it searches a folder above a secret
-  folder (`~`, `/`, `~/.config`) or with a file filter that selects secret names
-  (`.env*`); otherwise it runs with those names excluded (`!{.env,.env.*}`). Immediate.
+  through a symlink. Grep is also refused when its search folder (as written or
+  resolved) contains or sits inside a secret folder (`~`, `/`, `~/.config`, `~/.ssh/x`).
+  With no file filter it runs with the secret names excluded (`!{.env,.env.*}`). With a
+  file filter, the filter must be a plain name glob (no `!`, `[ ]`, `/` or `**`) that
+  matches none of the secret-named files actually under the folder. Immediate.
 - **Sandboxed Bash**: the paths are added to `sandbox.filesystem.denyRead` (and the
   exemptions to `allowRead`) in the settings Claude Code reads. Your `settings.json` is
   not edited. This applies when Claude Code (re)loads its settings, so a change made with
@@ -125,9 +128,10 @@ Two layers:
 - Grep inside a project skips secret names by an exclude filter, which also skips
   `.env.example` (Read still opens it). Glob only lists names, so it's checked on its
   search root alone.
-- Git's own config is defused for fsmonitor, hooks, pager and external diff, but a
-  repository's `.gitattributes` filters can still run during `git status`. Measuring a
-  repository you don't trust isn't fully safe.
+- Git measuring defuses the config keys and filter drivers known to run programs
+  (tested with a real repository). Git has many settings; treat measuring a repository
+  you don't trust as reduced risk, not none.
+- A Grep file filter is checked against the secret files present when it runs.
 - In auto mode, Proceed approves the call directly; the classifier isn't asked.
 
 ## Development

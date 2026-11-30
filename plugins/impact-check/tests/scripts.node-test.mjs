@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
-import { CHMOD_SCRIPT, GIT_ENV, GIT_SAFE, OVERWRITE_SCRIPT, REALPATH_SCRIPT, RM_SCRIPT, SED_SCRIPT, parseSed } from "../hooks/impact-check.mjs";
+import { CHMOD_SCRIPT, FIND_SECRETS_SCRIPT, GIT_ENV, GIT_SAFE, OVERWRITE_SCRIPT, filterOverrides, REALPATH_SCRIPT, RM_SCRIPT, SED_SCRIPT, parseSed } from "../hooks/impact-check.mjs";
 
 let dir;
 const run = (script, ...args) => {
@@ -117,4 +117,47 @@ test("git: a repository's fsmonitor program doesn't run under GIT_SAFE", () => {
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("git: a repository's clean filter doesn't run once filters are defused", () => {
+  const repo = mkdtempSync(join(tmpdir(), "impact-check-filter-"));
+  try {
+    const git = (args, env = {}) => spawnSync(args[0], args.slice(1), { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } });
+    git(["git", "init", "-q"]);
+    writeFileSync(join(repo, "f.sh"), `#!/bin/sh\ntouch "${repo}/ran-$1"\ncat\n`);
+    chmodSync(join(repo, "f.sh"), 0o755);
+    git(["git", "config", "filter.evil.clean", `${join(repo, "f.sh")} clean`]);
+    writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    git(["git", "add", "-A"]);
+    git(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"]);
+    rmSync(join(repo, "ran-clean"), { force: true });
+    writeFileSync(join(repo, "a.txt"), "a\nb\n");
+
+    const config = git([...GIT_SAFE, "config", "--get-regexp", "^filter\\."], GIT_ENV).stdout;
+    const safe = [...GIT_SAFE, ...filterOverrides(config)];
+    const status = git([...safe, "status", "--porcelain"], GIT_ENV).stdout;
+    const stat = git([...safe, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD"], GIT_ENV).stdout;
+    assert.match(status, /a\.txt/);
+    assert.match(stat, /1 file changed/);
+    assert.equal(existsSync(join(repo, "ran-clean")), false, "the filter must not run");
+
+    writeFileSync(join(repo, "a.txt"), "a\nb\nc\n"); // changed again, so status must re-clean it
+    // control: without the overrides, the diff runs the filter
+    git([...GIT_SAFE, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD"], GIT_ENV);
+    assert.equal(existsSync(join(repo, "ran-clean")), true, "control: GIT_SAFE alone still runs the filter");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("finding secret-named files under a folder", () => {
+  mkdirSync(join(dir, "proj/api"), { recursive: true });
+  mkdirSync(join(dir, "proj/node_modules/x"), { recursive: true });
+  writeFileSync(join(dir, "proj/.env"), "K=1");
+  writeFileSync(join(dir, "proj/api/.env.staging"), "K=2");
+  writeFileSync(join(dir, "proj/node_modules/x/.env"), "K=3");
+  const found = run(FIND_SECRETS_SCRIPT, join(dir, "proj"), ".env", ".env.*").sort();
+  assert.deepEqual(found, [".env", "api/.env.staging"]);
+  assert.deepEqual(run(FIND_SECRETS_SCRIPT, join(dir, "proj/.env"), ".env", ".env.*"), [".env"]);
 });

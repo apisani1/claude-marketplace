@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2 — 2026-11-29
+
+### Security
+- Git measuring replaces every filter driver the repository defines with `cat`, and
+  runs without global config or system attributes (`GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_ATTR_NOSYSTEM=1`, `core.attributesFile=/dev/null`, `log.showSignature=false`).
+  0.1.1 still let a `.gitattributes` clean filter run during `git diff`.
+- Grep: the search folder is also checked after resolving symlinks; wildcard secret
+  patterns are placed by their fixed folder; a caller's file filter must be a plain
+  name glob that matches none of the secret files found under the folder (0.1.1 tried
+  a few sample names, which `*.staging` slipped past, and skipped `!` filters).
+- Proceed stands in for the permission prompt only when the command has nothing the
+  splitter could misread: substitutions, `<( )`, here-documents, a background `&`,
+  `|&`, separators inside quotes or after a backslash. A `cd` is skipped only with a
+  plain path.
+
 ## 0.1.1 — 2026-11-29
 
 ### Security

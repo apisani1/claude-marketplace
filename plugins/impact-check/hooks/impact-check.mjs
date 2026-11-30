@@ -170,7 +170,7 @@ export function register(on) {
         // everything the prompt would be about: every part it doesn't show must be
         // allowed on its own, and no shown part may hide a command substitution.
         mine.covers = verdict !== "allow"
-          && sections.every((s) => !/\$\(|`/.test(s.segment ?? ""))
+          && coverageBlocker(command) === null
           && (await otherPartsAllowed($, command, new Set(sections.map((s) => s.segment))));
         opened = await $.ui.open({ id: PANE_ID, title: "Impact check", focus: true, rows: paneRows(mine.report, command) });
         if (!opened.isPlaced) {
@@ -457,10 +457,11 @@ async function realPath($, path) {
 }
 
 /**
- * Grep reads file contents, so a search root that holds secrets is a read of them:
- * the root itself is checked, a root above a secret folder (~, say) is refused, a
- * glob that selects secret names is refused, and otherwise the secret names are
- * excluded with a negated glob.
+ * Grep reads file contents, so a search root that holds secrets is a read of them.
+ * The root (as written and as resolved) is checked like a Read; a root that holds
+ * or sits inside a secret folder is refused; with no file filter the secret names
+ * are excluded by a negated glob; a caller's filter is refused unless it is a plain
+ * name glob that matches none of the secret-named files actually under the root.
  */
 async function guardGrep($, e, next) {
   if (secretsOff) {
@@ -469,43 +470,92 @@ async function guardGrep($, e, next) {
   const home = (await $.env.get("HOME")) ?? "";
   const cwd = await $.session.cwd();
   const root = e.path === undefined || e.path === null || e.path === "" ? cwd : String(e.path);
-  const decision = grepDecision({ root, glob: e.glob, home, cwd, patterns: secretPaths(), exempt: SECRET_EXEMPTIONS });
-  if (decision.deny) {
-    return { deny: `${PLUGIN} blocked this search: ${decision.deny} Search a narrower folder, or ask the user to run /impact-check secrets off for this session.` };
+  const patterns = secretPaths();
+  const lexical = absolutePath(root, home, cwd);
+  const [real, realHome] = await Promise.all([realPath($, lexical), realPath($, home)]);
+  const roots = [...new Set([lexical, real].filter((r) => r))];
+  for (const abs of roots) {
+    const why = grepRootDenial(abs, root, { home, cwd, patterns }) ?? (realHome && realHome !== home ? grepRootDenial(abs, root, { home: realHome, cwd, patterns }) : null);
+    if (why !== null) {
+      return { deny: `${PLUGIN} blocked this search: ${why} Search a narrower folder, or ask the user to run /impact-check secrets off for this session.` };
+    }
   }
-  return guardSecret($, decision.glob === undefined ? e : { ...e, glob: decision.glob }, next, e.path);
+  const names = secretNames(patterns);
+  if (e.glob === undefined || e.glob === null || e.glob === "") {
+    const rewritten = names.length === 0 ? e : { ...e, glob: `!{${names.join(",")}}` };
+    return guardSecret($, rewritten, next, e.path);
+  }
+  const found = await secretFilesUnder($, real ?? lexical, names);
+  const why = grepGlobDenial(String(e.glob), names, found);
+  if (why !== null) {
+    return { deny: `${PLUGIN} blocked this search: ${why} Search without the file filter (secret files are then excluded), or ask the user to run /impact-check secrets off for this session.` };
+  }
+  return guardSecret($, e, next, e.path);
 }
 
-/** { deny } or { glob } (the glob to search with) for a Grep call. Pure, for tests. */
-export function grepDecision({ root, glob, home, cwd, patterns, exempt }) {
-  const abs = absolutePath(root, home, cwd);
+/** The file-name tails of the any-folder patterns (.env, .env.*), for exclusion and lookup. */
+export function secretNames(patterns) {
+  return patterns.filter((p) => p.startsWith("**/")).map((p) => p.slice(3));
+}
+
+/**
+ * Why a search root is refused, or null. Each pattern not of the any-folder kind is placed by its
+ * fixed folder (the part before any wildcard): a root that contains it, or sits
+ * inside it, is refused.
+ */
+export function grepRootDenial(abs, shown, { home, cwd, patterns }) {
   for (const pattern of patterns) {
     if (pattern.startsWith("**/")) {
       continue;
     }
-    const secret = absolutePath(pattern, home, cwd).replace(/\/+$/, "");
-    if (/[*?[]/.test(secret)) {
-      continue; // a glob outside **/ can't be placed under a root reliably
-    }
-    if (abs === "/" ? secret !== "/" : secret.startsWith(`${abs}/`)) {
-      return { deny: `${root} contains ${pattern}, a secret-file path.` };
+    const full = absolutePath(pattern, home, cwd);
+    const wild = full.search(/[*?[{]/);
+    const fixed = (wild === -1 ? full : full.slice(0, full.lastIndexOf("/", wild))).replace(/\/+$/, "") || "/";
+    const contains = abs === "/" || fixed === abs || fixed.startsWith(`${abs}/`);
+    const inside = abs.startsWith(`${fixed}/`) || (fixed === "/" && abs !== "/");
+    if (contains || inside) {
+      return `${shown} ${contains ? "contains" : "is inside"} ${pattern}, a secret-file path.`;
     }
   }
-  const names = patterns.filter((p) => p.startsWith("**/")).map((p) => p.slice(3));
-  if (glob !== undefined && glob !== null && glob !== "") {
-    const g = String(glob).replace(/^\*\*\//, "");
-    if (!g.startsWith("!")) {
-      // Does the glob pick out a secret name? Try it on a few names that fit each pattern.
-      const samples = names.flatMap((n) => [n.replace(/\*/g, ""), n.replace(/\*/g, "local"), n.replace(/\*/g, "production")]);
-      const rx = new RegExp(`^${globBraces(g)}$`);
-      const hit = samples.find((n) => rx.test(n) && !exempt.some((x) => x.startsWith("**/") && x.slice(3) === n));
-      if (hit !== undefined) {
-        return { deny: `the file filter ${glob} selects ${hit}, a secret-file name.` };
-      }
-    }
-    return {}; // a positive glob already narrows the search to other names
+  return null;
+}
+
+/**
+ * Why a caller's Grep file filter is refused, or null. Only plain name globs
+ * (star, ?, {a,b} and literals; no !, [ ], slash or double star) are judged, against the
+ * secret-named files found under the root, by name and by relative path.
+ */
+export function grepGlobDenial(glob, names, found) {
+  if (names.length === 0) {
+    return null;
   }
-  return names.length === 0 ? {} : { glob: `!{${names.join(",")}}` };
+  const g = glob.replace(/^\*\*\//, "");
+  if (g.startsWith("!") || /[[\]\/\\]|\*\*/.test(g)) {
+    return `the file filter ${glob} can't be checked against the secret-file names (no !, [ ], / or ** while the block is on).`;
+  }
+  if (found === null) {
+    return `the folder couldn't be checked for secret files in time, so the file filter ${glob} can't be allowed.`;
+  }
+  const rx = new RegExp(`^${globBraces(g)}$`);
+  const hit = found.find((f) => rx.test(f.split("/").pop()) || rx.test(f));
+  return hit === undefined ? null : `the file filter ${glob} selects ${hit}, a secret file.`;
+}
+
+// Prints the secret-named files under $1 (relative), names in $2..; .git and
+// node_modules skipped. Paths are arguments, never source.
+export const FIND_SECRETS_SCRIPT = `root="$1"; shift
+args=(); for n in "$@"; do args+=(-o -name "$n"); done
+cd -- "$root" 2>/dev/null || { [[ -f "$root" ]] && cd -- "$(dirname -- "$root")" && printf '%s\\n' "$(basename -- "$root")"; exit 0; }
+find . \\( -name .git -o -name node_modules \\) -prune -o \\( -false "\${args[@]}" \\) -print 2>/dev/null | sed 's|^\\./||' | head -n 500`;
+
+async function secretFilesUnder($, root, names) {
+  try {
+    const run = await $.process.run(["bash", "-c", FIND_SECRETS_SCRIPT, PLUGIN, root, ...names], { timeoutMs: 4000 });
+    const exempt = SECRET_EXEMPTIONS.filter((x) => x.startsWith("**/")).map((x) => x.slice(3));
+    return run.stdout.split("\n").filter((l) => l !== "" && !exempt.includes(l.split("/").pop()));
+  } catch {
+    return null; // timed out: the caller's filter is refused
+  }
 }
 
 // A glob with {a,b} alternatives as a regex over one file name.
@@ -668,7 +718,7 @@ export function commandSegments(command) {
 /** Whether every segment the pane doesn't show is allowed by the rules on its own. */
 async function otherPartsAllowed($, command, shown) {
   for (const segment of commandSegments(command)) {
-    if (shown.has(segment) || /^(cd|pushd|popd)(\s|$)/.test(segment)) {
+    if (shown.has(segment) || /^(cd|pushd|popd)(\s+[\w./~@+-]+)?$/.test(segment)) {
       continue;
     }
     let decision = "ask";
@@ -682,6 +732,55 @@ async function otherPartsAllowed($, command, shown) {
     }
   }
   return true;
+}
+
+/**
+ * Why Proceed can't stand in for the permission prompt on this command, or null.
+ * The splitter here is simple, so anything it could read differently from the
+ * shell fails closed: substitutions, here-documents, a lone &, and separators or
+ * newlines inside quotes or after a backslash.
+ */
+export function coverageBlocker(command) {
+  if (/\$\(|`|<\(|>\(/.test(command)) {
+    return "a command or process substitution";
+  }
+  if (/<</.test(command)) {
+    return "a here-document";
+  }
+  if (/\\[\n;&|]/.test(command)) {
+    return "an escaped separator";
+  }
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    if (quote !== null) {
+      if (c === "\\" && quote === '"') {
+        i += 1;
+      } else if (c === quote) {
+        quote = null;
+      } else if (";&|\n".includes(c)) {
+        return "a separator inside quotes";
+      }
+      continue;
+    }
+    if (c === "\\") {
+      i += 1;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === "&") {
+      const prev = command[i - 1];
+      const nxt = command[i + 1];
+      const paired = nxt === "&" || prev === "&";
+      const redirect = prev === ">" || nxt === ">" || prev === "|";
+      if (!paired && !redirect) {
+        return "a background &";
+      }
+      if (prev === "|") {
+        return "a |& pipe";
+      }
+    }
+  }
+  return quote === null ? null : "an unclosed quote";
 }
 
 /** Every risky segment of a shell command, in order (empty when none). */
@@ -1394,6 +1493,7 @@ async function measureGit($, risk, cwd) {
   if (risk.kind === "git-push-force") {
     return await measurePush($, risk, cwd);
   }
+  const git = await gitArgv($, cwd);
   if (risk.kind === "git-clean") {
     const flags = [];
     const paths = [];
@@ -1417,7 +1517,7 @@ async function measureGit($, risk, cwd) {
         paths.push(a);
       }
     }
-    const run = await $.process.run([...GIT_SAFE, "clean", "-n", ...flags, "--", ...paths], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+    const run = await $.process.run([...git, "clean", "-n", ...flags, "--", ...paths], { cwd, env: GIT_ENV, timeoutMs: 15000 });
     if (run.exitCode !== 0) {
       return { summary: "git clean (could not dry-run it)", lines: [], note: run.stderr.trim().slice(0, 200) };
     }
@@ -1432,7 +1532,7 @@ async function measureGit($, risk, cwd) {
       note: "From git clean -n. Untracked files are not in git, so they can't be recovered.",
     };
   }
-  const status = await $.process.run([...GIT_SAFE, "status", "--porcelain"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const status = await $.process.run([...git, "status", "--porcelain"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   if (status.exitCode !== 0) {
     return { summary: `${risk.label} (not a git repo here?)`, lines: [], note: status.stderr.trim().slice(0, 200) };
   }
@@ -1442,7 +1542,7 @@ async function measureGit($, risk, cwd) {
   if (lost.length === 0 && risk.kind === "git-checkout") {
     return { skip: true }; // no unstaged changes to discard
   }
-  const stat = await $.process.run([...GIT_SAFE, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const stat = await $.process.run([...git, "diff", "--no-ext-diff", "--no-textconv", "--shortstat", risk.kind === "git-reset" ? "HEAD" : "--"], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   return {
     summary: lost.length === 0 ? "discard nothing: no uncommitted changes (HEAD may still move)" : `discard uncommitted changes in ${lost.length} ${lost.length === 1 ? "file" : "files"}`,
     lines: lost.slice(0, LIST_MAX).map((l) => `${l.slice(0, 2)} ${l.slice(3)}`),
@@ -1452,6 +1552,7 @@ async function measureGit($, risk, cwd) {
 }
 
 async function measurePush($, risk, cwd) {
+  const git = await gitArgv($, cwd);
   const positional = risk.args.filter((a) => !a.startsWith("-"));
   const remote = positional[0] ?? "origin";
   // A refspec is src:dst. With no colon, the local branch of the same name is pushed.
@@ -1460,7 +1561,7 @@ async function measurePush($, risk, cwd) {
   branch = (branch ?? "").replace(/^refs\/heads\//, "");
   if (!branch || branch === "HEAD") {
     // No refspec, or `git push origin HEAD`: the current branch to its namesake.
-    const head = await $.process.run([...GIT_SAFE, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, env: GIT_ENV, timeoutMs: 10000 });
+    const head = await $.process.run([...git, "rev-parse", "--abbrev-ref", "HEAD"], { cwd, env: GIT_ENV, timeoutMs: 10000 });
     branch = head.stdout.trim();
     source = "HEAD";
   }
@@ -1471,11 +1572,11 @@ async function measurePush($, risk, cwd) {
     return { summary: `force-push to ${remote}/${branch}`, lines: [], note: "Not measured: the remote or refspec isn't a plain name." };
   }
   const ref = `${remote}/${branch}`;
-  const known = await $.process.run([...GIT_SAFE, "rev-parse", "--verify", "--quiet", "--end-of-options", ref], { cwd, env: GIT_ENV, timeoutMs: 10000 });
+  const known = await $.process.run([...git, "rev-parse", "--verify", "--quiet", "--end-of-options", ref], { cwd, env: GIT_ENV, timeoutMs: 10000 });
   if (known.exitCode !== 0) {
     return { summary: `force-push to ${ref}`, lines: [], note: `No local copy of ${ref}, so I can't tell which commits the push would drop. Run git fetch first.` };
   }
-  const log = await $.process.run([...GIT_SAFE, "log", "--oneline", "--no-decorate", "--end-of-options", `${source}..${ref}`], { cwd, env: GIT_ENV, timeoutMs: 15000 });
+  const log = await $.process.run([...git, "log", "--oneline", "--no-decorate", "--end-of-options", `${source}..${ref}`], { cwd, env: GIT_ENV, timeoutMs: 15000 });
   const dropped = log.stdout.split("\n").filter((l) => l !== "");
   return {
     summary: dropped.length === 0 ? `force-push to ${ref}: drops no commits` : `force-push to ${ref}: drops ${dropped.length} ${dropped.length === 1 ? "commit" : "commits"}`,
@@ -1493,8 +1594,41 @@ export function isPlainRevision(name) {
 // Git runs before approval, in a folder the command named, so the repository's own
 // config must not start programs: no fsmonitor, hooks, pager or external diff, no
 // system config, no prompts, no optional locks.
-export const GIT_SAFE = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external="];
-export const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" };
+export const GIT_SAFE = [
+  "git", "--no-optional-locks",
+  "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
+  "-c", "diff.external=", "-c", "core.attributesFile=/dev/null", "-c", "log.showSignature=false",
+];
+// No system or global config or attributes: only the repository's own, defused below.
+export const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" };
+
+/**
+ * `-c` overrides that turn every filter driver the repository defines into `cat`,
+ * so .gitattributes can't make status or diff run a clean, smudge or process
+ * program. Reading config runs nothing.
+ */
+export function filterOverrides(configText) {
+  const names = new Set();
+  for (const line of String(configText).split("\n")) {
+    const m = line.match(/^filter\.(.+)\.(?:clean|smudge|process|required)(?:\s|$)/i);
+    if (m) {
+      names.add(m[1]);
+    }
+  }
+  return [...names].flatMap((n) => ["-c", `filter.${n}.clean=cat`, "-c", `filter.${n}.smudge=cat`, "-c", `filter.${n}.process=`, "-c", `filter.${n}.required=false`]);
+}
+
+/** The git argv prefix for measuring in `cwd`, with that repository's filters defused. */
+async function gitArgv($, cwd) {
+  let config = "";
+  try {
+    const run = await $.process.run([...GIT_SAFE, "config", "--get-regexp", "^filter\\."], { cwd, env: GIT_ENV, timeoutMs: 5000 });
+    config = run.stdout;
+  } catch {
+    // no repo or no filters
+  }
+  return [...GIT_SAFE, ...filterOverrides(config)];
+}
 
 const MIGRATION_LISTERS = {
   django: { argv: ["python3", "manage.py", "showmigrations", "--plan"], pending: (l) => l.startsWith("[ ]"), strip: (l) => l.slice(4) },
