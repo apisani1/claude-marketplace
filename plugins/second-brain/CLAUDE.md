@@ -39,7 +39,7 @@ These rules are load-bearing — violating them silently breaks interop between 
 - **`allowed-tools:` is a hard whitelist.** If a skill needs `Edit` or `Write` and the frontmatter doesn't list them, the model fails mid-flow.
 - **Cross-skill references must resolve.** If you rename a skill or an action verb, grep the other SKILL.md files for stale references — and repoint the owner's `~/.claude/skills` symlinks.
 - **No code outside `skills/second-brain/scripts/`.** The only executable code is `onboarding.sh`, `check-tools.sh` and `summarize-wrapper.sh`.
-- Bump `version` in `.claude-plugin/plugin.json` for user-visible changes.
+- Bump `version` in `.claude-plugin/plugin.json` for user-visible changes, and add an entry to `CHANGELOG.md`.
 
 ## Testing
 
