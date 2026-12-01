@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6 — 2026-12-01
+
+### Security
+- Paths are read the way the shell reads them: a backslash-escaped space
+  (`Resume\ AP.doc`) and quotes inside a word (`tests/"Resume AP".doc`) no longer
+  split one path into two that don't exist. Before, the dry run missed that file, so
+  the pane listed fewer files than `rm`, `chmod`, `cp`/`mv` or a `>` redirect would
+  touch — or opened no pane at all — while Proceed still counted as the approval.
+
 ## 0.1.5 — 2026-11-29
 
 ### Security

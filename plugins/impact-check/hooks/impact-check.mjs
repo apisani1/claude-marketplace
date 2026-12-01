@@ -1094,15 +1094,14 @@ export function findRedirects(segment) {
     while (segment[j] === " " || segment[j] === "\t") {
       j += 1;
     }
-    const m = segment.slice(j).match(/^(?:"([^"]*)"|'([^']*)'|([^\s;&|<>()]+))/);
-    if (!m) {
+    const { word: target, end } = readWord(segment, j, ";&|<>()");
+    if (end === j) {
       continue;
     }
-    const target = m[1] ?? m[2] ?? m[3];
-    if (!target.startsWith("/dev/")) {
+    if (target !== "" && !target.startsWith("/dev/")) {
       out.push(target);
     }
-    i = j + m[0].length - 1;
+    i = end - 1;
   }
   return out;
 }
@@ -1134,13 +1133,65 @@ async function resolveDir($, sessionCwd, dir) {
   return run.exitCode === 0 && out !== "" ? out : null;
 }
 
-/** Splits one segment into words, honouring quotes. Good enough to read flags and paths. */
+/**
+ * Reads one shell word from `text` at `start`, as bash would after quote removal:
+ * a backslash escapes the next character, '…' is literal, "…" keeps a backslash
+ * unless it escapes $ ` " \ or a newline, and quoted parts join the word around
+ * them (tests/"Resume AP".doc is one word). Stops at unquoted whitespace, or at any
+ * character in `stops`. Returns { word, end } with `end` just past the word.
+ */
+function readWord(text, start, stops = "") {
+  let word = "";
+  let i = start;
+  while (i < text.length) {
+    const c = text[i];
+    if (/\s/.test(c) || stops.includes(c)) {
+      break;
+    }
+    if (c === "\\") {
+      if (text[i + 1] !== "\n") {
+        word += text[i + 1] ?? "";
+      }
+      i += 2;
+    } else if (c === "'") {
+      const close = text.indexOf("'", i + 1);
+      const end = close === -1 ? text.length : close;
+      word += text.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\" && '$`"\\\n'.includes(text[i + 1] ?? "")) {
+          if (text[i + 1] !== "\n") {
+            word += text[i + 1];
+          }
+          i += 2;
+        } else {
+          word += text[i];
+          i += 1;
+        }
+      }
+      i += 1;
+    } else {
+      word += c;
+      i += 1;
+    }
+  }
+  return { word, end: Math.min(i, text.length) };
+}
+
+/** Splits one segment into words the way the shell would. Good enough to read flags and paths. */
 export function tokenize(text) {
   const words = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    words.push(m[1] ?? m[2] ?? m[3]);
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i += 1;
+      continue;
+    }
+    const { word, end } = readWord(text, i);
+    words.push(word);
+    i = end;
   }
   return words;
 }

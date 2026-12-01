@@ -21,6 +21,7 @@ import {
   pathMatches,
   secretMatch,
   stripHeredocs,
+  tokenize,
   withSecretSandbox,
   DEFAULT_SECRET_PATHS,
   SECRET_EXEMPTIONS,
@@ -272,4 +273,25 @@ test("quoted parts inside braces and other ~ forms still keep the prompt", () =>
   for (const ok of ["rm -rf ~", "cd ~ && rm -rf out", "rm -rf {a,b", "find . -exec ls {} +"]) {
     assert.equal(coverageBlocker(ok), null, ok);
   }
+});
+
+test("words are read as the shell reads them: escapes and quotes inside a word", () => {
+  assert.deepEqual(tokenize(String.raw`rm -f a\ b "c d" e`), ["rm", "-f", "a b", "c d", "e"]);
+  assert.deepEqual(tokenize(`rm -f tests/"Resume AP".doc tests/Resume" "AP.doc`), ["rm", "-f", "tests/Resume AP.doc", "tests/Resume AP.doc"]);
+  assert.deepEqual(tokenize(`sed -i 's/a b/c/' 'it'"'"'s.txt'`), ["sed", "-i", "s/a b/c/", "it's.txt"]);
+  assert.deepEqual(tokenize(String.raw`echo "a \"b\" \x \\ \$"`), ["echo", String.raw`a "b" \x \ $`]);
+  assert.deepEqual(tokenize(String.raw`\rm x`), ["rm", "x"]);
+  assert.deepEqual(tokenize(`rm ''`), ["rm", ""]);
+});
+
+test("a space escaped with a backslash, or quoted mid-word, stays in one path", () => {
+  const targets = (cmd) => classify(cmd).map((r) => r.targets ?? r.target);
+  assert.deepEqual(targets(String.raw`rm -f "a b.rtf" Resume\ AP.doc`), [["a b.rtf", "Resume AP.doc"]]);
+  assert.deepEqual(targets(`rm -f tests/"Resume AP".doc`), [["tests/Resume AP.doc"]]);
+  assert.deepEqual(targets(String.raw`chmod 600 Resume\ AP.doc`), [["Resume AP.doc"]]);
+  assert.deepEqual(targets(String.raw`cp a.rtf Check\ List.rtf`), ["Check List.rtf"]);
+  assert.deepEqual(findRedirects(String.raw`echo x > Check\ List.rtf`), ["Check List.rtf"]);
+  assert.deepEqual(findRedirects(`echo x > tests/"Check List".rtf; ls`), ["tests/Check List.rtf"]);
+  assert.deepEqual(findRedirects(`echo x >out.txt&& ls`), ["out.txt"]);
+  assert.deepEqual(findRedirects(`cmd > >(tee log)`), []);
 });
