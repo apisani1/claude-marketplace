@@ -10,3 +10,4 @@ __pycache__/
 *.zip
 
 /tests/
+plugins/impact-check/tsconfig.json
