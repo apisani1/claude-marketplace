@@ -20,6 +20,7 @@ import {
   parseSed,
   pathMatches,
   secretMatch,
+  shownPaths,
   stripHeredocs,
   tokenize,
   withSecretSandbox,
@@ -294,4 +295,10 @@ test("a space escaped with a backslash, or quoted mid-word, stays in one path", 
   assert.deepEqual(findRedirects(`echo x > tests/"Check List".rtf; ls`), ["tests/Check List.rtf"]);
   assert.deepEqual(findRedirects(`echo x >out.txt&& ls`), ["out.txt"]);
   assert.deepEqual(findRedirects(`cmd > >(tee log)`), []);
+});
+
+test("the pane quotes a path with a space, so it doesn't read as two", () => {
+  assert.equal(shownPaths(["tests/Frank Edwards.doc", "tests/Resume AP.doc"]), "'tests/Frank Edwards.doc' 'tests/Resume AP.doc'");
+  assert.equal(shownPaths(["build", "tests/*.doc", "~/x", "a-b_c.txt"]), "build tests/*.doc ~/x a-b_c.txt");
+  assert.equal(shownPaths(["it's", "", "a$b"]), `'it'\\''s' '' 'a$b'`);
 });

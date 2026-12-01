@@ -1180,6 +1180,14 @@ function readWord(text, start, stops = "") {
   return { word, end: Math.min(i, text.length) };
 }
 
+/**
+ * Paths for the pane, separated by spaces: one with a space or a shell character in
+ * it is single-quoted, so `a b` and `c` don't read as three paths. Globs stay bare.
+ */
+export function shownPaths(paths) {
+  return paths.map((p) => (p !== "" && /^[\w@%+=:,./~*?[\]-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`)).join(" ");
+}
+
 /** Splits one segment into words the way the shell would. Good enough to read flags and paths. */
 export function tokenize(text) {
   const words = [];
@@ -1260,13 +1268,13 @@ async function measureRm($, risk, cwd) {
     return { skip: true }; // nothing matches, so rm has nothing to remove
   }
   if (!files) {
-    return { summary: `delete ${found} ${found === 1 ? "path" : "paths"} with no files in ${found === 1 ? "it" : "them"}`, lines: [], note: `Paths: ${risk.targets.join(" ")}` };
+    return { summary: `delete ${found} ${found === 1 ? "path" : "paths"} with no files in ${found === 1 ? "it" : "them"}`, lines: [], note: `Paths: ${shownPaths(risk.targets)}` };
   }
   return {
     summary: `delete ${files} ${files === 1 ? "file" : "files"} (about ${size(bytes)})`,
     lines: rest.map((l) => l.replace(/^\.\//, "")),
     more: Math.max(0, files - rest.length),
-    note: `Paths: ${risk.targets.join(" ")}`,
+    note: `Paths: ${shownPaths(risk.targets)}`,
   };
 }
 
@@ -1576,7 +1584,7 @@ async function measureSed($, risk, cwd) {
     return { skip: true }; // sed -i with no files fails on its own
   }
   if (!parsed.safe) {
-    return { summary: `edit ${parsed.files.join(" ")} in place`, lines: [], note: `Not measured: ${parsed.reason}.` };
+    return { summary: `edit ${shownPaths(parsed.files)} in place`, lines: [], note: `Not measured: ${parsed.reason}.` };
   }
   // The dry run runs before the person approves, so it must not write or execute.
   // GNU's --sandbox refuses e, w and r at parse time; BSD sed has no e command and

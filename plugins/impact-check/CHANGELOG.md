@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 — 2026-12-01
+
+### Fixed
+- The pane's `Paths:` line (and the summary of an unmeasured `sed -i`) quotes a path
+  with a space or shell character in it: `'tests/Frank Edwards.doc'` no longer reads
+  as two paths.
+
 ## 0.1.6 — 2026-12-01
 
 ### Security
