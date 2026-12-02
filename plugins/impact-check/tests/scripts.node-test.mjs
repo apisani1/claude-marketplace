@@ -157,23 +157,24 @@ test("git: a repository's clean filter doesn't run once filters are defused", ()
 });
 
 test("finding secret-named files under a folder", () => {
+  // Not .env: a sandbox that blocks .env files can't stat or delete them.
   mkdirSync(join(dir, "proj/api"), { recursive: true });
   mkdirSync(join(dir, "proj/node_modules/x"), { recursive: true });
-  writeFileSync(join(dir, "proj/.env"), "K=1");
-  writeFileSync(join(dir, "proj/api/.env.staging"), "K=2");
-  writeFileSync(join(dir, "proj/node_modules/x/.env"), "K=3");
-  const found = run(FIND_SECRETS_SCRIPT, join(dir, "proj"), ".env", ".env.*").sort();
-  assert.deepEqual(found, [".env", "api/.env.staging", "node_modules/x/.env"]); // node_modules is searched too
-  assert.deepEqual(run(FIND_SECRETS_SCRIPT, join(dir, "proj/.env"), ".env", ".env.*"), [".env"]);
+  writeFileSync(join(dir, "proj/.secret"), "K=1");
+  writeFileSync(join(dir, "proj/api/.secret.staging"), "K=2");
+  writeFileSync(join(dir, "proj/node_modules/x/.secret"), "K=3");
+  const found = run(FIND_SECRETS_SCRIPT, join(dir, "proj"), ".secret", ".secret.*").sort();
+  assert.deepEqual(found, [".secret", "api/.secret.staging", "node_modules/x/.secret"]); // node_modules is searched too
+  assert.deepEqual(run(FIND_SECRETS_SCRIPT, join(dir, "proj/.secret"), ".secret", ".secret.*"), [".secret"]);
 });
 
 test("finding secret files fails closed past 500 or on a missing folder", () => {
   mkdirSync(join(dir, "many"));
   for (let i = 0; i < 501; i += 1) {
     mkdirSync(join(dir, `many/d${i}`));
-    writeFileSync(join(dir, `many/d${i}/.env`), "");
+    writeFileSync(join(dir, `many/d${i}/.secret`), "");
   }
-  const status = (root) => spawnSync("bash", ["-c", FIND_SECRETS_SCRIPT, "impact-check", root, ".env", ".env.*"], { cwd: dir }).status;
+  const status = (root) => spawnSync("bash", ["-c", FIND_SECRETS_SCRIPT, "impact-check", root, ".secret", ".secret.*"], { cwd: dir }).status;
   assert.equal(status(join(dir, "many")), 3);
   assert.equal(status(join(dir, "no-such-folder")), 3);
   assert.equal(status(join(dir, "proj")), 0);
