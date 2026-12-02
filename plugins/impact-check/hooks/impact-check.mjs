@@ -40,7 +40,7 @@ const DIFF_MAX = 24;
 
 export const AUTO_SETTINGS = ["always", "irreversible", "defer"];
 // What "irreversible" still holds in auto mode.
-export const IRREVERSIBLE = new Set(["rm", "git-clean", "git-reset", "git-push-force"]);
+export const IRREVERSIBLE = new Set(["rm", "git-clean", "git-reset", "git-push-force", "git-checkout", "overwrite"]);
 
 export const DEFAULT_SECRET_PATHS = [
   "~/.ssh",
@@ -353,7 +353,7 @@ async function runCommand($, args) {
 
 const AUTO_HELP = {
   always: "In auto mode every covered command is held, as in other modes.",
-  irreversible: "In auto mode only rm, git clean, git reset --hard and force pushes are held; the classifier decides the rest.",
+  irreversible: "In auto mode only rm, git clean, git reset --hard, force pushes, git checkout/restore . and overwrites (> redirects, cp, mv) are held; the classifier decides the rest.",
   defer: "In auto mode nothing is held; the classifier decides. Other modes are unchanged.",
 };
 

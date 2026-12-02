@@ -132,6 +132,8 @@ test("auto-mode setting", () => {
   assert.deepEqual(filterForMode(risks, "auto", "irreversible").map((r) => r.kind), ["rm", "git-push-force"]);
   assert.equal(filterForMode(risks, "auto", "defer").length, 0);
   assert.equal(filterForMode(risks, null, "defer").length, 3);
+  const lossy = classify("git checkout .; echo x > f; chmod +x f");
+  assert.deepEqual(filterForMode(lossy, "auto", "irreversible").map((r) => r.kind), ["git-checkout", "overwrite"]);
 });
 
 const ctx = { home: "/Users/me", cwd: "/Users/me/proj", patterns: DEFAULT_SECRET_PATHS, exempt: SECRET_EXEMPTIONS };

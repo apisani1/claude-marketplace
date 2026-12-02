@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — 2026-12-01
+
+### Changed
+- `/impact-check auto irreversible` now also holds `git checkout .`/`git restore .` and
+  overwrites (`>` redirects, `cp` and `mv` onto existing files) in auto mode. Like `rm`
+  and `git reset --hard`, they destroy data with no undo; before, the setting let them
+  through to the classifier.
+
 ## 0.1.9 — 2026-12-01
 
 ### Fixed

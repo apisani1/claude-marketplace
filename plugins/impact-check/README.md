@@ -76,7 +76,7 @@ hold). Remembered across sessions.
 | Setting | In auto mode |
 |---|---|
 | `always` (default) | Hold every covered command. |
-| `irreversible` | Hold only `rm`, `git clean`, `git reset --hard` and force pushes; the classifier decides the rest. |
+| `irreversible` | Hold only what can't be undone: `rm`, `git clean`, `git reset --hard`, force pushes, `git checkout .`/`git restore .`, and overwrites (`>` redirects, `cp`, `mv`). The classifier decides the rest (`sed -i`, `chmod`, migrations). |
 | `defer` | Hold nothing; the classifier decides. |
 
 The mode is read from Claude Code's hook events, so after you switch modes it applies
