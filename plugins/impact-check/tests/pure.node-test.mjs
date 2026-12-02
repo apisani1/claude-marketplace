@@ -23,8 +23,10 @@ import {
   shownPaths,
   stripHeredocs,
   tokenize,
-  withSecretSandbox,
-  missingSandboxEntries,
+  applySandboxPlan,
+  planIsEmpty,
+  sandboxPlan,
+  sandboxSpelling,
   parseSettings,
   settingsText,
   DEFAULT_SECRET_PATHS,
@@ -160,25 +162,46 @@ test("user paths, absolute and globbed", () => {
   assert.equal(pathMatches("/h/certs/a.key", "~/certs/*.key", "/h"), true);
 });
 
-test("sandbox read limits are added, not replaced", () => {
-  const before = { sandbox: { enabled: true, filesystem: { allowWrite: ["~/.cache/qmd"], denyRead: ["~/private"] } }, model: "x" };
-  const after = withSecretSandbox(before, ["~/.ssh", "~/private"], ["**/.env.example"]);
-  assert.deepEqual(after.sandbox.filesystem.denyRead, ["~/private", "~/.ssh"]);
-  assert.deepEqual(after.sandbox.filesystem.allowRead, ["**/.env.example"]);
+test("sandbox spelling: a ** glob is anchored at / on macOS, left out elsewhere", () => {
+  assert.equal(sandboxSpelling("~/.ssh", "macos"), "~/.ssh");
+  assert.equal(sandboxSpelling("/data/keys", "linux"), "/data/keys");
+  assert.equal(sandboxSpelling("**/.env", "macos"), "/**/.env");
+  assert.equal(sandboxSpelling("**/.env", "linux"), null);
+  assert.equal(sandboxSpelling("**/.env", "unknown"), null);
+});
+
+test("sandbox plan: adds what's missing, keeps the rest, appends in order", () => {
+  const before = { sandbox: { enabled: true, filesystem: { allowWrite: ["~/.cache/qmd"], denyRead: ["~/private", "~/.ssh"] } }, model: "x" };
+  const plan = sandboxPlan(before, ["~/.ssh", "~/.aws", "**/.env"], ["**/.env.example"], "macos");
+  assert.deepEqual(plan.add, { denyRead: ["~/.aws", "/**/.env"], allowRead: ["/**/.env.example"] });
+  assert.deepEqual(plan.drop, { denyRead: [], allowRead: [] });
+  const after = applySandboxPlan(before, plan);
+  assert.deepEqual(after.sandbox.filesystem.denyRead, ["~/private", "~/.ssh", "~/.aws", "/**/.env"]);
+  assert.deepEqual(after.sandbox.filesystem.allowRead, ["/**/.env.example"]);
   assert.deepEqual(after.sandbox.filesystem.allowWrite, ["~/.cache/qmd"]);
   assert.equal(after.sandbox.enabled, true);
   assert.equal(after.model, "x");
-  assert.equal(before.sandbox.filesystem.denyRead.length, 1); // input untouched
+  assert.equal(before.sandbox.filesystem.denyRead.length, 2); // input untouched
+  assert.equal(planIsEmpty(sandboxPlan(after, ["~/.ssh", "~/.aws", "**/.env"], ["**/.env.example"], "macos")), true);
 });
 
-test("missing sandbox entries: only what the settings don't have", () => {
-  const settings = { sandbox: { filesystem: { denyRead: ["~/.ssh"], allowRead: ["**/.env.example"] } } };
-  assert.deepEqual(missingSandboxEntries(settings, ["~/.ssh", "~/.aws"], ["**/.env.example", "**/.env.sample"]), {
-    denyRead: ["~/.aws"],
-    allowRead: ["**/.env.sample"],
-  });
-  assert.deepEqual(missingSandboxEntries({}, ["~/.ssh"], []), { denyRead: ["~/.ssh"], allowRead: [] });
-  assert.deepEqual(missingSandboxEntries({ sandbox: { filesystem: { denyRead: "~/.ssh" } } }, ["~/.ssh"], []).denyRead, ["~/.ssh"]);
+test("sandbox plan: 0.1.8's relative ** entries are replaced, in place of being kept", () => {
+  const before = { sandbox: { filesystem: { denyRead: ["~/.ssh", "**/.env", "**/.env.*"], allowRead: ["**/.env.example", "~/.config/gh/hosts.yml"] } } };
+  const plan = sandboxPlan(before, ["~/.ssh", "**/.env", "**/.env.*"], ["**/.env.example", "~/.config/gh/hosts.yml"], "macos");
+  assert.deepEqual(plan.drop, { denyRead: ["**/.env", "**/.env.*"], allowRead: ["**/.env.example"] });
+  const after = applySandboxPlan(before, plan);
+  assert.deepEqual(after.sandbox.filesystem.denyRead, ["~/.ssh", "/**/.env", "/**/.env.*"]);
+  assert.deepEqual(after.sandbox.filesystem.allowRead, ["~/.config/gh/hosts.yml", "/**/.env.example"]);
+});
+
+test("sandbox plan on Linux: ** globs are left out and the old entries still dropped", () => {
+  const before = { sandbox: { filesystem: { denyRead: ["**/.env"] } } };
+  const plan = sandboxPlan(before, ["~/.ssh", "**/.env"], ["**/.env.example"], "linux");
+  assert.deepEqual(plan.add, { denyRead: ["~/.ssh"], allowRead: [] });
+  assert.deepEqual(plan.drop, { denyRead: ["**/.env"], allowRead: [] });
+  assert.deepEqual(plan.skipped, ["**/.env"]);
+  assert.deepEqual(applySandboxPlan(before, plan).sandbox.filesystem, { denyRead: ["~/.ssh"] });
+  assert.deepEqual(sandboxPlan({ sandbox: { filesystem: { denyRead: "~/.ssh" } } }, ["~/.ssh"], [], "linux").add.denyRead, ["~/.ssh"]);
 });
 
 test("settings.json text: parsed strictly, written back with its own indentation", () => {

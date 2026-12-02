@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.9 — 2026-12-01
+
+### Fixed
+- Sandboxed Bash could still read `.env` files in your projects. `settings.json` reads
+  a relative path from its own folder, so the `**/.env`, `**/.env.*` and `**/.env.example`
+  style entries 0.1.8 wrote only covered files under `~/.claude`. On macOS they are now
+  written as `/**/.env` and so on, and `/impact-check secrets sandbox apply` replaces the
+  old entries. On Linux, where the sandbox expands a glob by walking every folder under
+  it, the `.env` patterns are left out of the sandbox and the command says so.
+
 ## 0.1.8 — 2026-12-01
 
 ### Fixed

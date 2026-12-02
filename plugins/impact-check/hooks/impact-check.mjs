@@ -376,11 +376,17 @@ async function statusText($) {
       sandboxNote = "\nNote: the Bash sandbox is off, so only Claude's file tools are blocked from the secret paths.";
     } else {
       const file = await readUserSettings($);
-      const missing = missingSandboxEntries(file.settings, secretPaths(), SECRET_EXEMPTIONS);
+      const plan = sandboxPlan(file.settings, secretPaths(), SECRET_EXEMPTIONS, await sessionPlatform($));
+      const missing = plan.add.denyRead.length;
       sandboxNote =
-        missing.denyRead.length === 0
-          ? `\nSandboxed Bash: every secret path is in sandbox.filesystem.denyRead in ${file.path}.`
-          : `\nSandboxed Bash: ${missing.denyRead.length} secret path(s) are not in sandbox.filesystem.denyRead in ${file.path}, so Bash can read them. Run /impact-check secrets sandbox.`;
+        missing === 0 && planIsEmpty(plan)
+          ? `\nSandboxed Bash: sandbox.filesystem in ${file.path} has every secret path impact-check can add here.`
+          : missing === 0
+            ? `\nSandboxed Bash: sandbox.filesystem in ${file.path} has entries to tidy. Run /impact-check secrets sandbox.`
+            : `\nSandboxed Bash: ${missing} secret path(s) are missing from sandbox.filesystem.denyRead in ${file.path}, so Bash can read them. Run /impact-check secrets sandbox.`;
+      if (plan.skipped.length > 0) {
+        sandboxNote += ` Left out on this platform: ${plan.skipped.join(", ")}.`;
+      }
     }
   } catch {
     // leave the note out
@@ -453,20 +459,105 @@ export function parseSettings(text) {
   return value;
 }
 
-/** The secret paths and exemptions the settings' sandbox lists don't have yet. */
-export function missingSandboxEntries(settings, paths, exempt) {
+/**
+ * How a secret path is written in the sandbox settings, or null to leave it out.
+ * settings.json reads a relative path from its own folder (~/.claude), so a
+ * glob starting with `**` needs `/` in front to match anywhere. Only macOS takes that as a
+ * pattern; Linux expands a glob by walking every folder under it, which from
+ * `/` would walk the whole disk.
+ */
+export function sandboxSpelling(path, platform) {
+  if (!path.startsWith("**/")) {
+    return path; // ~ and absolute paths read the same from any settings file
+  }
+  return platform === "macos" ? `/${path}` : null;
+}
+
+/**
+ * What `apply` does to the settings' sandbox lists: entries to add, entries to
+ * take out (an older impact-check's relative `**` spellings, which only covered
+ * ~/.claude), and secret paths left out on this platform.
+ */
+export function sandboxPlan(settings, paths, exempt, platform) {
   const filesystem = settings?.sandbox?.filesystem ?? {};
-  const has = (list) => (Array.isArray(list) ? list : []);
-  return {
-    denyRead: paths.filter((p) => !has(filesystem.denyRead).includes(p)),
-    allowRead: exempt.filter((p) => !has(filesystem.allowRead).includes(p)),
-  };
+  const plan = { add: { denyRead: [], allowRead: [] }, drop: { denyRead: [], allowRead: [] }, skipped: [] };
+  for (const [key, wanted] of [
+    ["denyRead", paths],
+    ["allowRead", exempt],
+  ]) {
+    const have = Array.isArray(filesystem[key]) ? filesystem[key] : [];
+    for (const p of wanted) {
+      const spelled = sandboxSpelling(p, platform);
+      if (spelled === null && key === "denyRead") {
+        plan.skipped.push(p);
+      }
+      if (spelled !== null && !have.includes(spelled) && !plan.add[key].includes(spelled)) {
+        plan.add[key].push(spelled);
+      }
+      if (spelled !== p && have.includes(p) && !plan.drop[key].includes(p)) {
+        plan.drop[key].push(p);
+      }
+    }
+  }
+  return plan;
+}
+
+/** True when the plan changes nothing. */
+export function planIsEmpty(plan) {
+  return ["denyRead", "allowRead"].every((k) => plan.add[k].length === 0 && plan.drop[k].length === 0);
+}
+
+/** Settings with the plan applied: dropped entries out, new ones appended, the rest kept. */
+export function applySandboxPlan(settings, plan) {
+  const sandbox = { ...(settings?.sandbox ?? {}) };
+  const filesystem = { ...(sandbox.filesystem ?? {}) };
+  for (const key of ["denyRead", "allowRead"]) {
+    if (plan.add[key].length === 0 && plan.drop[key].length === 0) {
+      continue;
+    }
+    const have = Array.isArray(filesystem[key]) ? filesystem[key] : [];
+    filesystem[key] = [...have.filter((p) => !plan.drop[key].includes(p)), ...plan.add[key]];
+  }
+  sandbox.filesystem = filesystem;
+  return { ...settings, sandbox };
 }
 
 /** New settings.json text, indented as the old text was (2 spaces when it can't tell). */
 export function settingsText(settings, oldText) {
   const indent = /^[{[]\s*\n([ \t]+)\S/.exec(oldText ?? "")?.[1] ?? "  ";
   return `${JSON.stringify(settings, null, indent)}\n`;
+}
+
+async function sessionPlatform($) {
+  try {
+    return (await $.session.info())?.platform ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function planLines(plan) {
+  const lines = [];
+  for (const key of ["denyRead", "allowRead"]) {
+    const label = `sandbox.filesystem.${key}`.padEnd(29);
+    if (plan.add[key].length > 0) {
+      lines.push(`  ${label}+ ${plan.add[key].join(", ")}`);
+    }
+    if (plan.drop[key].length > 0) {
+      lines.push(`  ${label}- ${plan.drop[key].join(", ")}  (read from ~/.claude, they only covered files there)`);
+    }
+  }
+  return lines;
+}
+
+function skippedNote(plan, platform) {
+  if (plan.skipped.length === 0) {
+    return [];
+  }
+  return [
+    "",
+    `Left out on ${platform}: ${plan.skipped.join(", ")}. The sandbox here expands a glob by walking every folder under it, so one that matches anywhere would walk the whole disk. Claude's file tools still refuse them.`,
+  ];
 }
 
 async function sandboxCommand($, apply) {
@@ -476,32 +567,30 @@ async function sandboxCommand($, apply) {
   } catch (err) {
     return [
       `impact-check couldn't read your user settings (${err?.message ?? err}), so it changed nothing.`,
-      "Add the paths by hand under sandbox.filesystem.denyRead:",
+      "Add the paths by hand under sandbox.filesystem.denyRead (a **/ glob needs a / in front):",
       `  ${JSON.stringify(secretPaths())}`,
     ].join("\n");
   }
-  const missing = missingSandboxEntries(file.settings, secretPaths(), SECRET_EXEMPTIONS);
-  if (missing.denyRead.length === 0 && missing.allowRead.length === 0) {
-    return `Nothing to add: every secret path is already in sandbox.filesystem.denyRead in ${file.path}.`;
-  }
-  const lines = [];
-  if (missing.denyRead.length > 0) {
-    lines.push(`  sandbox.filesystem.denyRead  + ${missing.denyRead.join(", ")}`);
-  }
-  if (missing.allowRead.length > 0) {
-    lines.push(`  sandbox.filesystem.allowRead + ${missing.allowRead.join(", ")}`);
-  }
-  if (!apply) {
+  const platform = await sessionPlatform($);
+  const plan = sandboxPlan(file.settings, secretPaths(), SECRET_EXEMPTIONS, platform);
+  if (planIsEmpty(plan)) {
     return [
-      `Claude Code builds the Bash sandbox from your settings files, so impact-check can only keep sandboxed Bash away from the secret paths by adding them to ${file.path}:`,
-      ...lines,
-      "",
-      "Nothing else in the file changes (it is written back as JSON, with the same indentation).",
-      "To add them: /impact-check secrets sandbox apply. To undo: delete them from the file.",
+      `Nothing to change: sandbox.filesystem in ${file.path} already has every secret path impact-check can add here.`,
+      ...skippedNote(plan, platform),
     ].join("\n");
   }
-  const updated = withSecretSandbox(file.settings, secretPaths(), SECRET_EXEMPTIONS);
-  const text = settingsText(updated, file.text);
+  const lines = planLines(plan);
+  if (!apply) {
+    return [
+      `Claude Code builds the Bash sandbox from your settings files, so impact-check can only keep sandboxed Bash away from the secret paths by changing ${file.path}:`,
+      ...lines,
+      ...skippedNote(plan, platform),
+      "",
+      "Nothing else in the file changes (it is written back as JSON, with the same indentation).",
+      "To make the change: /impact-check secrets sandbox apply. To undo: edit the entries in the file.",
+    ].join("\n");
+  }
+  const text = settingsText(applySandboxPlan(file.settings, plan), file.text);
   try {
     if (typeof file.version === "number") {
       const result = await $.fs.write(file.target, text, { ifVersion: file.version });
@@ -512,17 +601,17 @@ async function sandboxCommand($, apply) {
       await $.fs.write(file.target, text);
     }
   } catch (err) {
-    return [
-      `impact-check couldn't write ${file.path} (${err?.message ?? err}), so it changed nothing. Add these by hand:`,
-      ...lines,
-    ].join("\n");
+    return [`impact-check couldn't write ${file.path} (${err?.message ?? err}), so it changed nothing. Make these changes by hand:`, ...lines].join(
+      "\n",
+    );
   }
   return [
-    `Added to ${file.path}:`,
+    `Changed ${file.path}:`,
     ...lines,
+    ...skippedNote(plan, platform),
     "",
     "Claude Code applies a settings change when it notices it, and a new session always starts with it. To check, run ls ~/.ssh in a new session: it should fail with \"Operation not permitted\".",
-    "To undo, delete the entries from the file.",
+    "To undo, edit the entries in the file.",
   ].join("\n");
 }
 
@@ -777,27 +866,6 @@ function globToRegex(glob) {
   return rx;
 }
 
-/** Settings with the secret paths added to the sandbox's read limits (what `apply` writes). */
-export function withSecretSandbox(settings, paths, exempt) {
-  const sandbox = { ...(settings?.sandbox ?? {}) };
-  const filesystem = { ...(sandbox.filesystem ?? {}) };
-  const denyRead = Array.isArray(filesystem.denyRead) ? [...filesystem.denyRead] : [];
-  for (const p of paths) {
-    if (!denyRead.includes(p)) {
-      denyRead.push(p);
-    }
-  }
-  const allowRead = Array.isArray(filesystem.allowRead) ? [...filesystem.allowRead] : [];
-  for (const p of exempt) {
-    if (!allowRead.includes(p)) {
-      allowRead.push(p);
-    }
-  }
-  filesystem.denyRead = denyRead;
-  filesystem.allowRead = allowRead;
-  sandbox.filesystem = filesystem;
-  return { ...settings, sandbox };
-}
 
 // ---- What counts as risky -----------------------------------------------------
 

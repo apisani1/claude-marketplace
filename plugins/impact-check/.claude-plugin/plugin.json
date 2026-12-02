@@ -1,6 +1,6 @@
 {
   "name": "impact-check",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "A mod that shows what a risky shell command would change before it runs (deletions, discarded git work, force pushes, migrations, overwrites, sed -i, chmod), with one approval, and blocks reads of secret files.",
   "author": {
     "name": "Antonio Pisani",

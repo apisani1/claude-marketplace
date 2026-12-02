@@ -108,7 +108,12 @@ Two layers:
   `sandbox.filesystem.denyRead` (and which exemptions from `allowRead`) in your user
   `settings.json` (`~/.claude/settings.json`, or under `CLAUDE_CONFIG_DIR`);
   `/impact-check secrets sandbox apply` adds them. Nothing else in the file changes,
-  and to undo you delete the entries. A path you add or remove later with the commands
+  and to undo you delete the entries. A relative path in `settings.json` is read from
+  `~/.claude`, so the `**/` globs (`**/.env`, …) are written as `/**/.env` to match in
+  every folder. That spelling is used on macOS only: on Linux the sandbox expands a glob
+  by walking every folder under it, so there the `.env` patterns are left out of the
+  sandbox (Claude's file tools still refuse them). `apply` also replaces the relative
+  `**/` entries 0.1.8 wrote, which only covered files under `~/.claude`. A path you add or remove later with the commands
   below changes only the file-tool layer until you run `sandbox apply` again or edit
   the file. To check: `ls ~/.ssh` in a new session fails with "Operation not
   permitted".
