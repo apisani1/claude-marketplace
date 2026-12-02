@@ -17,8 +17,11 @@
 // tool.check (Bash): a call the person approved in the pane is allowed, so an
 //   ask rule doesn't prompt a second time.
 // tool.call (Read, Grep, Glob): refuse paths on the secret list.
-// settings.read: add the secret list to sandbox.filesystem.denyRead (and the
-//   exemptions to allowRead), so sandboxed Bash can't read them either.
+// /impact-check secrets sandbox [apply]: add the secret list to
+//   sandbox.filesystem.denyRead (and the exemptions to allowRead) in the user's
+//   settings.json, so sandboxed Bash can't read them either. Claude Code builds
+//   the sandbox from each settings file on its own, which a settings.read hook
+//   doesn't reach, so the entries have to be in the file.
 // classic.UserPromptSubmit / classic.PreToolUse: remember the permission mode.
 //
 // Holding: a hook has 10 s of its own time, but time spent inside a `$` call is
@@ -83,7 +86,7 @@ export function register(on) {
     }
     await $.command.register({
       name: "impact-check",
-      description: "impact-check settings: auto <always|irreversible|defer> · secrets <list|add|remove|off|on> <path>",
+      description: "impact-check settings: auto <always|irreversible|defer> · secrets <list|add|remove|off|on|sandbox> <path>",
     });
     return next(e);
   });
@@ -257,15 +260,6 @@ export function register(on) {
   on("tool.call", { tool: "Glob" }, ($, e, next) => guardSecret($, e, next, e.path))
     .catch(($, e, next) => (next.called ? next(e) : { deny: `${PLUGIN}: its secret-file check failed, so the search was not run.` }));
 
-  // Secret files: add them to the sandbox's read limits for Bash.
-  on("settings.read", async ($, e, next) => {
-    const settings = await next(e);
-    if (e.source !== undefined || secretsOff) {
-      return settings; // one source as loaded stays as written
-    }
-    return withSecretSandbox(settings, secretPaths(), SECRET_EXEMPTIONS);
-  }).catch(($, e, next) => next(e)); // on a failure the settings stand as written
-
   on("ui.render", { component: "Pane" }, ($, e, next) => {
     if (e.requestId !== PANE_ID || held === null || held.report === null) {
       return next(e);
@@ -317,11 +311,17 @@ async function runCommand($, args) {
     }
     if (verb === "off") {
       secretsOff = true;
-      return "Secret-file block is off for this session. File tools can read the listed paths now; the sandbox part follows when Claude Code next reloads its settings. A new session turns it back on.";
+      return "Secret-file block is off for this session: Claude's file tools can read the listed paths. Entries in sandbox.filesystem.denyRead in your settings still keep sandboxed Bash out. A new session turns the block back on.";
     }
     if (verb === "on") {
       secretsOff = false;
       return "Secret-file block is on.";
+    }
+    if (verb === "sandbox") {
+      if (path !== "" && path !== "apply") {
+        return "Usage: /impact-check secrets sandbox [apply]";
+      }
+      return await sandboxCommand($, path === "apply");
     }
     if (verb === "add" || verb === "remove") {
       if (path === "") {
@@ -343,7 +343,9 @@ async function runCommand($, args) {
         extraSecretPaths = extraSecretPaths.filter((p) => p !== normal);
       }
       await $.store.set("extraSecretPaths", extraSecretPaths);
-      return `${verb === "add" ? "Added" : "Removed"} ${normal}. File tools follow it now; the sandbox part follows when Claude Code next reloads its settings (a new session at the latest).`;
+      return verb === "add"
+        ? `Added ${normal}. Claude's file tools follow it now. To keep sandboxed Bash out too, run /impact-check secrets sandbox.`
+        : `Removed ${normal}. Claude's file tools can read it now. If it is in sandbox.filesystem.denyRead in your settings.json, sandboxed Bash still can't: delete it there.`;
     }
   }
   return USAGE;
@@ -363,6 +365,7 @@ const USAGE = [
   "  /impact-check secrets add <path>       add a path (remembered across sessions)",
   "  /impact-check secrets remove <path>    remove a path you added",
   "  /impact-check secrets off | on         turn the block off or on for this session",
+  "  /impact-check secrets sandbox [apply]  show [or add] the sandbox entries for Bash in your settings.json",
 ].join("\n");
 
 async function statusText($) {
@@ -371,6 +374,13 @@ async function statusText($) {
     const sandbox = await $.settings.read({ key: "sandbox" });
     if (!sandbox || sandbox.enabled !== true) {
       sandboxNote = "\nNote: the Bash sandbox is off, so only Claude's file tools are blocked from the secret paths.";
+    } else {
+      const file = await readUserSettings($);
+      const missing = missingSandboxEntries(file.settings, secretPaths(), SECRET_EXEMPTIONS);
+      sandboxNote =
+        missing.denyRead.length === 0
+          ? `\nSandboxed Bash: every secret path is in sandbox.filesystem.denyRead in ${file.path}.`
+          : `\nSandboxed Bash: ${missing.denyRead.length} secret path(s) are not in sandbox.filesystem.denyRead in ${file.path}, so Bash can read them. Run /impact-check secrets sandbox.`;
     }
   } catch {
     // leave the note out
@@ -402,6 +412,118 @@ async function normalizeUserPath($, path) {
   }
   const cwd = await $.session.cwd();
   return `${cwd}/${p.replace(/^\.\//, "")}`;
+}
+
+// ---- Secret files in the sandbox (the user's settings.json) ---------------------
+
+/** ~/.claude/settings.json, or settings.json under CLAUDE_CONFIG_DIR. */
+async function userSettingsPath($) {
+  const configDir = await $.env.get("CLAUDE_CONFIG_DIR");
+  const dir = configDir ? configDir : `${(await $.env.get("HOME")) ?? ""}/.claude`;
+  return `${dir.replace(/\/+$/, "")}/settings.json`;
+}
+
+/**
+ * The user's settings file as written: its path, the file a link there leads to,
+ * its version for a conditional write (0: absent) and its parsed content.
+ * Rejects when the file isn't a JSON object.
+ */
+async function readUserSettings($) {
+  const path = await userSettingsPath($);
+  if (!(await $.fs.exists(path))) {
+    return { path, target: path, version: 0, text: "", settings: {} };
+  }
+  const where = await $.fs.stat(path, { resolve: true });
+  const target = where.realPath ?? path;
+  const info = target === path ? where : await $.fs.stat(target);
+  const text = await $.fs.read(target);
+  const settings = parseSettings(text);
+  return { path, target, version: info.version, text, settings };
+}
+
+/** settings.json's text as an object: empty is {}; anything but a JSON object throws. */
+export function parseSettings(text) {
+  if (text.trim() === "") {
+    return {};
+  }
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("it isn't a JSON object");
+  }
+  return value;
+}
+
+/** The secret paths and exemptions the settings' sandbox lists don't have yet. */
+export function missingSandboxEntries(settings, paths, exempt) {
+  const filesystem = settings?.sandbox?.filesystem ?? {};
+  const has = (list) => (Array.isArray(list) ? list : []);
+  return {
+    denyRead: paths.filter((p) => !has(filesystem.denyRead).includes(p)),
+    allowRead: exempt.filter((p) => !has(filesystem.allowRead).includes(p)),
+  };
+}
+
+/** New settings.json text, indented as the old text was (2 spaces when it can't tell). */
+export function settingsText(settings, oldText) {
+  const indent = /^[{[]\s*\n([ \t]+)\S/.exec(oldText ?? "")?.[1] ?? "  ";
+  return `${JSON.stringify(settings, null, indent)}\n`;
+}
+
+async function sandboxCommand($, apply) {
+  let file;
+  try {
+    file = await readUserSettings($);
+  } catch (err) {
+    return [
+      `impact-check couldn't read your user settings (${err?.message ?? err}), so it changed nothing.`,
+      "Add the paths by hand under sandbox.filesystem.denyRead:",
+      `  ${JSON.stringify(secretPaths())}`,
+    ].join("\n");
+  }
+  const missing = missingSandboxEntries(file.settings, secretPaths(), SECRET_EXEMPTIONS);
+  if (missing.denyRead.length === 0 && missing.allowRead.length === 0) {
+    return `Nothing to add: every secret path is already in sandbox.filesystem.denyRead in ${file.path}.`;
+  }
+  const lines = [];
+  if (missing.denyRead.length > 0) {
+    lines.push(`  sandbox.filesystem.denyRead  + ${missing.denyRead.join(", ")}`);
+  }
+  if (missing.allowRead.length > 0) {
+    lines.push(`  sandbox.filesystem.allowRead + ${missing.allowRead.join(", ")}`);
+  }
+  if (!apply) {
+    return [
+      `Claude Code builds the Bash sandbox from your settings files, so impact-check can only keep sandboxed Bash away from the secret paths by adding them to ${file.path}:`,
+      ...lines,
+      "",
+      "Nothing else in the file changes (it is written back as JSON, with the same indentation).",
+      "To add them: /impact-check secrets sandbox apply. To undo: delete them from the file.",
+    ].join("\n");
+  }
+  const updated = withSecretSandbox(file.settings, secretPaths(), SECRET_EXEMPTIONS);
+  const text = settingsText(updated, file.text);
+  try {
+    if (typeof file.version === "number") {
+      const result = await $.fs.write(file.target, text, { ifVersion: file.version });
+      if (!result?.isSet) {
+        return `${file.path} changed while impact-check was reading it, so nothing was written. Run the command again.`;
+      }
+    } else {
+      await $.fs.write(file.target, text);
+    }
+  } catch (err) {
+    return [
+      `impact-check couldn't write ${file.path} (${err?.message ?? err}), so it changed nothing. Add these by hand:`,
+      ...lines,
+    ].join("\n");
+  }
+  return [
+    `Added to ${file.path}:`,
+    ...lines,
+    "",
+    "Claude Code applies a settings change when it notices it, and a new session always starts with it. To check, run ls ~/.ssh in a new session: it should fail with \"Operation not permitted\".",
+    "To undo, delete the entries from the file.",
+  ].join("\n");
 }
 
 // ---- Secret files --------------------------------------------------------------
@@ -655,7 +777,7 @@ function globToRegex(glob) {
   return rx;
 }
 
-/** Settings with the secret paths added to the sandbox's read limits. */
+/** Settings with the secret paths added to the sandbox's read limits (what `apply` writes). */
 export function withSecretSandbox(settings, paths, exempt) {
   const sandbox = { ...(settings?.sandbox ?? {}) };
   const filesystem = { ...(sandbox.filesystem ?? {}) };

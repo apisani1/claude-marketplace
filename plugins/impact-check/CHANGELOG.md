@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.8 — 2026-12-01
+
+### Fixed
+- Sandboxed Bash could still read the secret paths (`ls ~/.ssh` ran). The
+  `settings.read` hook that was meant to add them to the sandbox had no effect: Claude
+  Code builds the sandbox from each settings file on its own, which the hook doesn't
+  reach. The hook is removed.
+
+### Added
+- `/impact-check secrets sandbox` shows which secret paths your user `settings.json`
+  is missing from `sandbox.filesystem.denyRead` (and exemptions from `allowRead`);
+  `/impact-check secrets sandbox apply` adds them, leaving the rest of the file as it
+  was, and writes nothing if the file changed while it was being read.
+- `/impact-check` says whether your `settings.json` covers every secret path for
+  sandboxed Bash.
+
 ## 0.1.7 — 2026-12-01
 
 ### Fixed

@@ -21,7 +21,7 @@ Run `/plugin marketplace update apisani1` later to pick up new versions.
 |---|---|---|---|
 | [vibe-coding](plugins/vibe-coding/) | 2.0.1 | 1 skill, `/vibe` command, 5 sub-agents | Full-lifecycle AI-agent software building |
 | [second-brain](plugins/second-brain/) | 1.0.1 | 7 skills | LLM-maintained Obsidian knowledge base |
-| [impact-check](plugins/impact-check/) | 0.1.5 | 1 hooks module (mod), `/impact-check` command | Previews risky shell commands before they run; blocks secret-file reads |
+| [impact-check](plugins/impact-check/) | 0.1.8 | 1 hooks module (mod), `/impact-check` command | Previews risky shell commands before they run; blocks secret-file reads |
 
 ### vibe-coding
 
@@ -63,7 +63,7 @@ A mod (a plugin with a hooks module) that holds a risky shell command, works out
 - **Covered:** `rm -r/-f`, `git reset --hard`, `git checkout .`/`restore .`, `git clean`, force pushes, migrations, overwrites by `>`/`mv`/`cp`, `sed -i` (as a dry-run diff) and `chmod`. No pane when the dry run shows nothing would change.
 - **One approval:** for commands your permission rules would ask about, Proceed is the approval. Allowed-but-risky commands are still held; denied ones get no pane.
 - **Auto mode:** `/impact-check auto always|irreversible|defer`.
-- **Secret files:** Read, Grep, Glob and sandboxed Bash can't read `~/.ssh`, cloud credentials, `.env` files or token stores; `/impact-check secrets add|remove|off`.
+- **Secret files:** Read, Grep and Glob can't read `~/.ssh`, cloud credentials, `.env` files or token stores; `/impact-check secrets sandbox apply` adds the same paths to your `settings.json` sandbox limits so sandboxed Bash can't either; `/impact-check secrets add|remove|off`.
 
 Derived from Anthropic's Blast Radius mod, Apache-2.0. See the [plugin README](plugins/impact-check/README.md).
 

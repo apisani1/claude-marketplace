@@ -24,6 +24,9 @@ import {
   stripHeredocs,
   tokenize,
   withSecretSandbox,
+  missingSandboxEntries,
+  parseSettings,
+  settingsText,
   DEFAULT_SECRET_PATHS,
   SECRET_EXEMPTIONS,
 } from "../hooks/impact-check.mjs";
@@ -166,6 +169,26 @@ test("sandbox read limits are added, not replaced", () => {
   assert.equal(after.sandbox.enabled, true);
   assert.equal(after.model, "x");
   assert.equal(before.sandbox.filesystem.denyRead.length, 1); // input untouched
+});
+
+test("missing sandbox entries: only what the settings don't have", () => {
+  const settings = { sandbox: { filesystem: { denyRead: ["~/.ssh"], allowRead: ["**/.env.example"] } } };
+  assert.deepEqual(missingSandboxEntries(settings, ["~/.ssh", "~/.aws"], ["**/.env.example", "**/.env.sample"]), {
+    denyRead: ["~/.aws"],
+    allowRead: ["**/.env.sample"],
+  });
+  assert.deepEqual(missingSandboxEntries({}, ["~/.ssh"], []), { denyRead: ["~/.ssh"], allowRead: [] });
+  assert.deepEqual(missingSandboxEntries({ sandbox: { filesystem: { denyRead: "~/.ssh" } } }, ["~/.ssh"], []).denyRead, ["~/.ssh"]);
+});
+
+test("settings.json text: parsed strictly, written back with its own indentation", () => {
+  assert.deepEqual(parseSettings(""), {});
+  assert.deepEqual(parseSettings('{ "model": "x" }'), { model: "x" });
+  assert.throws(() => parseSettings("[1]"), /JSON object/);
+  assert.throws(() => parseSettings("{ model: x }"));
+  assert.equal(settingsText({ a: 1 }, '{\n    "a": 0\n}\n'), '{\n    "a": 1\n}\n');
+  assert.equal(settingsText({ a: 1 }, '{\n\t"a": 0\n}'), '{\n\t"a": 1\n}\n');
+  assert.equal(settingsText({ a: 1 }, ""), '{\n  "a": 1\n}\n');
 });
 
 test("sed allowlist: plain substitutions pass, writes and commands don't", () => {

@@ -5,8 +5,9 @@ A Claude Code **mod** (a plugin with a hooks module) with two jobs:
 1. **Impact preview.** When Claude runs a risky shell command, impact-check holds it,
    works out what it would change, and opens a pane with **Proceed** and **Cancel**.
    Proceed also counts as the permission approval, so you're asked once, not twice.
-2. **Secret-file block.** Claude's file tools and sandboxed Bash can't read SSH keys,
-   cloud credentials, `.env` files or token stores.
+2. **Secret-file block.** Claude's file tools can't read SSH keys, cloud credentials,
+   `.env` files or token stores, and `/impact-check secrets sandbox apply` keeps
+   sandboxed Bash out of them too.
 
 Derived from Anthropic's *Blast Radius* 0.1.0 playground mod (Apache-2.0); see
 [NOTICE](NOTICE).
@@ -101,20 +102,28 @@ Two layers:
   With no file filter it runs with the secret names excluded (`!{.env,.env.*}`). With a
   file filter, the filter must be a plain name glob (no `!`, `[ ]`, `/` or `**`) that
   matches none of the secret-named files actually under the folder. Immediate.
-- **Sandboxed Bash**: the paths are added to `sandbox.filesystem.denyRead` (and the
-  exemptions to `allowRead`) in the settings Claude Code reads. Your `settings.json` is
-  not edited. This applies when Claude Code (re)loads its settings, so a change made with
-  the commands below reaches Bash at the next settings reload — a new session at the
-  latest.
+- **Sandboxed Bash**: Claude Code builds the sandbox from each settings file on its
+  own, so a mod can't add read limits on the fly: the paths have to be in a settings
+  file. `/impact-check secrets sandbox` shows which secret paths are missing from
+  `sandbox.filesystem.denyRead` (and which exemptions from `allowRead`) in your user
+  `settings.json` (`~/.claude/settings.json`, or under `CLAUDE_CONFIG_DIR`);
+  `/impact-check secrets sandbox apply` adds them. Nothing else in the file changes,
+  and to undo you delete the entries. A path you add or remove later with the commands
+  below changes only the file-tool layer until you run `sandbox apply` again or edit
+  the file. To check: `ls ~/.ssh` in a new session fails with "Operation not
+  permitted".
 
 | Command | Effect |
 |---|---|
 | `/impact-check secrets` | Show the lists. |
 | `/impact-check secrets add <path>` | Add a path or glob (remembered across sessions). Relative paths are made absolute. |
 | `/impact-check secrets remove <path>` | Remove a path you added (defaults can't be removed). |
-| `/impact-check secrets off` / `on` | Turn the block off or on **for this session**. A new session (or a reload of the mod) turns it back on. |
+| `/impact-check secrets off` / `on` | Turn the file-tool block off or on **for this session**. A new session (or a reload of the mod) turns it back on. Sandbox entries in `settings.json` stay in force. |
+| `/impact-check secrets sandbox` | Show the sandbox entries your `settings.json` is missing. |
+| `/impact-check secrets sandbox apply` | Add them to your user `settings.json`. |
 
-`/impact-check` alone shows all settings.
+`/impact-check` alone shows all settings, including whether your `settings.json`
+already keeps sandboxed Bash away from every secret path.
 
 ## Limits
 

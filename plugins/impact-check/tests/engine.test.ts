@@ -27,7 +27,7 @@ function engine(on: any, opts: { verdict?: 'allow' | 'ask' | 'deny'; onOpen?: ()
   on('command.register', () => ({ value: { command: 'impact-check' } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: CWD }))
-  on('env.get', () => ({ value: HOME }))
+  on('env.get', (_: unknown, e: any) => ({ value: e.name === 'HOME' ? HOME : undefined }))
   // Time runs 60x fast, so a hold no press reaches times out in ~10 s instead of hanging.
   const start = Date.now()
   on('clock.now', () => ({ value: (Date.now() - start) * 60 }))
@@ -91,8 +91,82 @@ test('/impact-check secrets off lets the read through', async ($, on) => {
   expect(ran).toEqual([`Read ${CWD}/.env`])
 })
 
-// The settings.read merge is covered by withSecretSandbox in pure.node-test.mjs:
-// the test kit's `$` has no settings noun.
+// The user's settings.json for /impact-check secrets sandbox: one file, versioned.
+function settingsFile(on: any, initial: string | undefined) {
+  const PATH = `${HOME}/.claude/settings.json`
+  const file = { text: initial, version: 1, writes: 0, changeBeforeWrite: false }
+  on('fs.exists', (_: unknown, e: any) => ({ value: e.path === PATH && file.text !== undefined }))
+  on('fs.stat', (_: unknown, e: any) => ({
+    value: { kind: 'file', size: file.text?.length ?? 0, mtimeMs: 0, isLink: false, version: file.version, ...(e.resolve && { realPath: e.path }) },
+  }))
+  on('fs.read', () => ({ value: file.text }))
+  on('fs.write', (_: unknown, e: any) => {
+    if (file.changeBeforeWrite) file.version += 1 // someone else saved the file meanwhile
+    const now = file.text === undefined ? 0 : file.version
+    if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
+    file.text = e.text
+    file.version += 1
+    file.writes += 1
+    return { value: { isSet: true, version: file.version } }
+  })
+  return file
+}
+
+test('/impact-check secrets sandbox previews and changes nothing', async ($, on) => {
+  engine(on)
+  const file = settingsFile(on, '{\n  "model": "x",\n  "sandbox": { "filesystem": { "denyRead": ["~/.ssh"] } }\n}\n')
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const out: any = await $.command.run({ command: 'impact-check', args: 'secrets sandbox' } as any)
+  expect(String(out?.text)).toMatch(/denyRead {2}\+ ~\/\.aws/)
+  expect(String(out?.text)).not.toMatch(/\+ ~\/\.ssh/)
+  expect(String(out?.text)).toMatch(/secrets sandbox apply/)
+  expect(file.writes).toBe(0)
+})
+
+test('/impact-check secrets sandbox apply adds the entries and keeps the rest', async ($, on) => {
+  engine(on)
+  const file = settingsFile(on, '{\n  "model": "x",\n  "sandbox": { "enabled": true, "filesystem": { "denyRead": ["~/private"] } }\n}\n')
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const out: any = await $.command.run({ command: 'impact-check', args: 'secrets sandbox apply' } as any)
+  expect(String(out?.text)).toMatch(/^Added to \/Users\/me\/\.claude\/settings\.json/)
+  const saved = JSON.parse(String(file.text))
+  expect(saved.model).toBe('x')
+  expect(saved.sandbox.enabled).toBe(true)
+  expect(saved.sandbox.filesystem.denyRead[0]).toBe('~/private')
+  expect(saved.sandbox.filesystem.denyRead).toContain('~/.ssh')
+  expect(saved.sandbox.filesystem.allowRead).toContain('**/.env.example')
+
+  const again: any = await $.command.run({ command: 'impact-check', args: 'secrets sandbox apply' } as any)
+  expect(String(again?.text)).toMatch(/^Nothing to add/)
+  expect(file.writes).toBe(1)
+})
+
+test('/impact-check secrets sandbox apply writes nothing when the file changed meanwhile', async ($, on) => {
+  engine(on)
+  const file = settingsFile(on, '{}')
+  file.changeBeforeWrite = true
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const out: any = await $.command.run({ command: 'impact-check', args: 'secrets sandbox apply' } as any)
+  expect(String(out?.text)).toMatch(/changed while impact-check was reading it/)
+  expect(file.text).toBe('{}')
+})
+
+test('/impact-check secrets sandbox leaves a file that is not JSON alone', async ($, on) => {
+  engine(on)
+  const file = settingsFile(on, '{ "model": x }')
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  const out: any = await $.command.run({ command: 'impact-check', args: 'secrets sandbox apply' } as any)
+  expect(String(out?.text)).toMatch(/couldn't read your user settings/)
+  expect(file.writes).toBe(0)
+})
+
+test('/impact-check secrets sandbox apply creates a missing settings.json', async ($, on) => {
+  engine(on)
+  const file = settingsFile(on, undefined)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'impact-check', args: 'secrets sandbox apply' } as any)
+  expect(JSON.parse(String(file.text)).sandbox.filesystem.denyRead).toContain('~/.ssh')
+})
 
 test('Proceed runs an ask-listed command with no second approval', async ($, on) => {
   let opened!: () => void
